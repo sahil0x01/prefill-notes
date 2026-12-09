@@ -1,0 +1,11 @@
+# Site block for the shared Caddy on the VPS (/opt/prefill-code/Caddyfile).
+# notes-web and notes-api are aliases on the prefill-code-prod_default network.
+notes.prefill.here {
+	encode zstd gzip
+	handle /api/* {
+		reverse_proxy notes-api:8080
+	}
+	handle {
+		reverse_proxy notes-web:80
+	}
+}

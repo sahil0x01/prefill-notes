@@ -1,0 +1,57 @@
+# Production stack for notes.prefill.here on the prefill VPS.
+#
+# Runs only the landing page and the waitlist API. Both join the code stack's
+# network (prefill-code-prod_default), where:
+#   - the shared Caddy routes notes.prefill.here to them (deploy/shared-caddy.Caddyfile)
+#   - the shared Postgres is `postgres`; the waitlist lives in schema prefill_notes
+#
+# Usage, from /opt/prefill-notes (.env holds DATABASE_URL, mode 600):
+#   docker compose -f deploy/compose.prod.yml up -d --build
+name: prefill-notes-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  # Service names must be unique on the shared network: `app`, `postgres` and
+  # `track` are taken by the other stacks.
+  notes-web:
+    build:
+      context: ..
+      dockerfile: apps/landing-web/Dockerfile
+    image: prefill-notes-web:local
+    restart: unless-stopped
+    logging: *logging
+    networks:
+      shared:
+        aliases: [notes-web]
+    security_opt:
+      - no-new-privileges:true
+
+  notes-api:
+    build:
+      context: ..
+      dockerfile: apps/waitlist-api/Dockerfile
+    image: prefill-notes-api:local
+    restart: unless-stopped
+    logging: *logging
+    env_file: ../.env
+    environment:
+      BIND_ADDR: 0.0.0.0:8080
+      TRUST_PROXY: "true"
+      LOG_FORMAT: json
+    networks:
+      shared:
+        aliases: [notes-api]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+networks:
+  shared:
+    external: true
+    name: ${SHARED_NETWORK:-prefill-code-prod_default}

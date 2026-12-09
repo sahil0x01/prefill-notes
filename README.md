@@ -9,7 +9,8 @@ Zero-knowledge everyday apps: the server stores and syncs your data but can't re
 | `apps/landing-web` | Notes landing page + waitlist form (React, Vite, Tailwind v4) |
 | `apps/waitlist-api` | Waitlist API (Rust, Axum, sqlx, Postgres) |
 | `apps/demo-video` | Hero demo video (Remotion), built from the Notes design. `pnpm --filter @prefill/demo-video render` writes the MP4, WebM and poster into `apps/landing-web/public/demo`; `stills` writes the screenshots |
-| `deploy/compose.yml` | `--profile dev`: a local Postgres. `--profile app`: Caddy + API, joined to the shared Postgres |
+| `deploy/compose.yml` | A local Postgres for development |
+| `deploy/compose.prod.yml` | Production: landing page + API on the shared VPS network |
 
 ## Database: one Postgres, one schema per product
 
@@ -40,7 +41,7 @@ The dev Postgres stands in for the shared one, with the same login and schema:
 
 ```bash
 cp .env.example .env
-docker compose -f deploy/compose.yml --profile dev up -d postgres   # Postgres on localhost:5434
+docker compose -f deploy/compose.yml up -d postgres   # Postgres on localhost:5434
 docker exec -i prefill-postgres-1 psql -U prefill -d prefill <<'SQL'
 CREATE ROLE prefill_notes LOGIN PASSWORD 'prefill_notes_dev';
 CREATE SCHEMA prefill_notes AUTHORIZATION prefill_notes;
@@ -74,19 +75,28 @@ psql "$DATABASE_URL" -c "\copy (select email, plan, created_at from prefill_note
 
 ## Deploy
 
-No Postgres is started here. The API joins the Docker network of the Postgres
-container already running on the server:
+Production runs at <https://notes.prefill.here> on the prefill VPS, next to the
+code and track stacks. Notes brings no Caddy or Postgres of its own:
+
+- `deploy/compose.prod.yml` runs `notes-web` (the built landing page, served by
+  a small Caddy) and `notes-api` (the waitlist API) on the code stack's network,
+  `prefill-code-prod_default`.
+- The shared Caddy (`/opt/prefill-code/Caddyfile`) terminates HTTPS and routes
+  `/api/*` to `notes-api` and everything else to `notes-web`; the site block is
+  in `deploy/shared-caddy.Caddyfile`.
+- The waitlist is stored in schema `prefill_notes` of the shared Postgres.
+
+On the server, `/opt/prefill-notes/.env` (mode 600) holds
+`DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill`.
 
 ```bash
-docker inspect <postgres container> --format '{{json .NetworkSettings.Networks}}'   # find its network
-pnpm build:landing
-SITE_ADDRESS=your.domain \
-POSTGRES_NETWORK=<that network> \
-DATABASE_URL=postgres://prefill_notes:<password>@<postgres container>:5432/<database> \
-docker compose -f deploy/compose.yml --profile app up -d --build
+cd /opt/prefill-notes && git pull --ff-only
+docker compose -f deploy/compose.prod.yml up -d --build
+curl -fsS https://notes.prefill.here/api/health
 ```
 
-Caddy serves `apps/landing-web/dist`, proxies `/api` to the API, and gets HTTPS automatically.
+The code stack's nightly backup dumps the whole shared database, so it covers
+the waitlist.
 
 ## License
 
