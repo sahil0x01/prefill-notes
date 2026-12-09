@@ -18,13 +18,18 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    PgPool,
+};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 const RATE_LIMIT: u32 = 5;
 const RATE_WINDOW: Duration = Duration::from_secs(10 * 60);
 const PRODUCTS: &[&str] = &["notes"];
+/// The schema this service owns inside a shared Postgres. One schema per product.
+const DEFAULT_SCHEMA: &str = "prefill_notes";
 
 #[derive(Clone)]
 struct AppState {
@@ -101,6 +106,32 @@ fn normalize_plan(raw: Option<&str>) -> Option<&'static str> {
         "hosted" => Some("hosted"),
         _ => None,
     }
+}
+
+/// Schema names are interpolated into `CREATE SCHEMA`, so only allow plain identifiers.
+fn valid_schema(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.len() <= 63
+        && !name.starts_with("pg_")
+}
+
+/// Create the schema if it is missing. Checks first, so a role that owns an
+/// existing schema but cannot create schemas in the database still starts.
+async fn ensure_schema(db: &PgPool, schema: &str) -> anyhow::Result<()> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")
+        .bind(schema)
+        .fetch_one(db)
+        .await?;
+    if !exists {
+        // Safe: `schema` passed `valid_schema` (lowercase letters, digits, `_`).
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+            .execute(db)
+            .await?;
+        tracing::info!(schema, "created schema");
+    }
+    Ok(())
 }
 
 fn client_ip(headers: &HeaderMap, peer: SocketAddr, trust_proxy: bool) -> IpAddr {
@@ -194,18 +225,32 @@ async fn main() -> anyhow::Result<()> {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
 
-    let database_url = std::env::var("DATABASE_URL")?;
+    let database_url = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is not set; point it at the shared Postgres"))?;
     let bind: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()?;
     let trust_proxy = std::env::var("TRUST_PROXY").is_ok_and(|v| v == "1" || v == "true");
 
+    let schema = std::env::var("DATABASE_SCHEMA").unwrap_or_else(|_| DEFAULT_SCHEMA.into());
+    anyhow::ensure!(valid_schema(&schema), "DATABASE_SCHEMA must be a lowercase identifier, got {schema:?}");
+
+    // Every connection resolves unqualified names in this schema only, so the
+    // tables and sqlx's own `_sqlx_migrations` never land in `public` or in
+    // another product's schema.
+    let options = database_url
+        .parse::<PgConnectOptions>()?
+        .options([("search_path", schema.as_str())]);
     let db = PgPoolOptions::new()
         .max_connections(5)
         .acquire_timeout(Duration::from_secs(5))
-        .connect(&database_url)
+        .connect_with(options)
         .await?;
+    ensure_schema(&db, &schema).await?;
     sqlx::migrate!("./migrations").run(&db).await?;
+    tracing::info!(schema, "migrations applied");
 
     let state = AppState { db, limiter: Arc::default(), trust_proxy };
     let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -237,6 +282,16 @@ mod tests {
         assert_eq!(normalize_plan(Some("self-host")), Some("self-host"));
         assert_eq!(normalize_plan(Some("hosted")), Some("hosted"));
         assert_eq!(normalize_plan(Some("free")), None);
+    }
+
+    #[test]
+    fn schema_names() {
+        for ok in ["prefill_notes", "notes", "_x1"] {
+            assert!(valid_schema(ok), "{ok}");
+        }
+        for bad in ["", "Notes", "1notes", "pg_temp", "a-b", "a\"; DROP", "public.x"] {
+            assert!(!valid_schema(bad), "{bad}");
+        }
     }
 
     #[test]

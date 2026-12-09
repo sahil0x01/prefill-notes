@@ -1,5 +1,12 @@
-# Production uses this same file. For local dev, start only Postgres:
-#   docker compose -f deploy/compose.yml up -d postgres
+# One Postgres serves every product; each product keeps its tables in its own
+# schema (this one: prefill_notes). This file never starts Postgres in
+# production: the API joins the network of the Postgres container that is
+# already running on the server.
+#
+# Local dev only (a stand-in for the shared Postgres):
+#   docker compose -f deploy/compose.yml --profile dev up -d postgres
+# Production:
+#   docker compose -f deploy/compose.yml --profile app up -d --build
 name: prefill
 
 services:
@@ -18,19 +25,20 @@ services:
       interval: 5s
       retries: 10
     restart: unless-stopped
+    profiles: ["dev"]
 
   waitlist-api:
     build:
       context: ..
       dockerfile: apps/waitlist-api/Dockerfile
     environment:
-      DATABASE_URL: postgres://prefill:${POSTGRES_PASSWORD:-prefill}@postgres:5432/prefill
+      # On the VPS: postgres://prefill_notes:<password>@postgres:5432/prefill (code stack's Postgres)
+      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_SCHEMA: ${DATABASE_SCHEMA:-prefill_notes}
       BIND_ADDR: 0.0.0.0:8080
       TRUST_PROXY: "true"
       LOG_FORMAT: json
-    depends_on:
-      postgres:
-        condition: service_healthy
+    networks: [default, shared-postgres]
     restart: unless-stopped
     profiles: ["app"]
 
@@ -49,6 +57,13 @@ services:
       - waitlist-api
     restart: unless-stopped
     profiles: ["app"]
+
+networks:
+  # The Docker network the existing Postgres container is on.
+  # Find it with: docker inspect <postgres container> --format '{{json .NetworkSettings.Networks}}'
+  shared-postgres:
+    external: true
+    name: ${POSTGRES_NETWORK:-prefill-code-prod_default}
 
 volumes:
   pgdata:
