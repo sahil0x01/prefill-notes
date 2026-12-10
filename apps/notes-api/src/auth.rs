@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,11 +23,13 @@ use uuid::Uuid;
 
 use crate::{
     util::{b64_decode, b64_encode, client_ip, ct_eq, normalize_email, ApiError, Done},
+    mail::verification_email,
     AppState,
 };
 
 const COOKIE: &str = "session";
 const SESSION_DAYS: i64 = 30;
+const VERIFY_HOURS: i64 = 24;
 
 /// Defaults the browser uses for new accounts (libsodium's interactive-plus
 /// profile). The server only enforces the bounds in `valid_kdf`.
@@ -65,6 +67,11 @@ pub struct SignupRequest {
 }
 
 #[derive(Deserialize)]
+pub struct VerifyRequest {
+    token: String,
+}
+
+#[derive(Deserialize)]
 pub struct PreloginRequest {
     email: String,
 }
@@ -79,6 +86,7 @@ pub struct LoginRequest {
 struct UserRow {
     id: Uuid,
     email: String,
+    email_verified_at: Option<DateTime<Utc>>,
     auth_salt: Vec<u8>,
     auth_hash: Vec<u8>,
     kdf_salt: Vec<u8>,
@@ -96,7 +104,7 @@ struct UserRow {
 macro_rules! select_user {
     ($where:literal) => {
         concat!(
-            "SELECT u.id, u.email, u.auth_salt, u.auth_hash, u.kdf_salt, u.kdf_opslimit, u.kdf_memlimit_kib,
+            "SELECT u.id, u.email, u.email_verified_at, u.auth_salt, u.auth_hash, u.kdf_salt, u.kdf_opslimit, u.kdf_memlimit_kib,
                     u.wrapped_account_key, u.public_key, u.wrapped_private_key, u.storage_used_bytes,
                     p.id AS plan_id, p.name AS plan_name, p.storage_limit_bytes
              FROM users u JOIN plans p ON p.id = u.plan_id WHERE ",
@@ -117,6 +125,8 @@ pub struct Me {
 struct MeUser {
     id: Uuid,
     email: String,
+    /// Unverified accounts can sign in but can't store anything yet.
+    email_verified: bool,
 }
 
 #[derive(Serialize)]
@@ -137,7 +147,7 @@ struct MeKeys {
 impl From<UserRow> for Me {
     fn from(u: UserRow) -> Self {
         Me {
-            user: MeUser { id: u.id, email: u.email },
+            user: MeUser { id: u.id, email: u.email, email_verified: u.email_verified_at.is_some() },
             plan: MePlan {
                 id: u.plan_id,
                 name: u.plan_name,
@@ -318,8 +328,9 @@ pub async fn signup(
     let id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO users (id, email, auth_salt, auth_hash, kdf_salt, kdf_opslimit, kdf_memlimit_kib,
-                            wrapped_account_key, recovery_wrapped_account_key, public_key, wrapped_private_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                            wrapped_account_key, recovery_wrapped_account_key, public_key, wrapped_private_key,
+                            email_verified_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(id)
     .bind(&email)
@@ -332,6 +343,7 @@ pub async fn signup(
     .bind(&recovery_wrapped_account_key)
     .bind(&public_key)
     .bind(&wrapped_private_key)
+    .bind((!state.require_verification).then(Utc::now))
     .execute(&state.db)
     .await;
     match inserted {
@@ -349,6 +361,12 @@ pub async fn signup(
         tracing::error!(error = %e, "session insert failed");
         ApiError::SERVER
     })?;
+    if state.require_verification {
+        // A failure here isn't fatal: the account exists and they can ask for another email.
+        if let Err(e) = send_verification(&state, id, &email).await {
+            tracing::error!(user = %id, error = ?e, "verification email failed");
+        }
+    }
     let user = sqlx::query_as::<_, UserRow>(select_user!("u.id = $1"))
         .bind(id)
         .fetch_one(&state.db)
@@ -423,6 +441,103 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let mut res = Json(Done { ok: true }).into_response();
     res.headers_mut().insert(header::SET_COOKIE, session_cookie("", 0, state.cookie_secure));
     res
+}
+
+
+/// Issue a fresh verification link (older ones stop working) and email it.
+/// The email goes out in the background so a slow SMTP server can't stall the request.
+async fn send_verification(state: &AppState, user_id: Uuid, email: &str) -> Result<(), ApiError> {
+    let token = b64_encode(&random_bytes::<32>());
+    let mut tx = state.db.begin().await.map_err(db_error)?;
+    sqlx::query("DELETE FROM email_verifications WHERE user_id = $1 OR expires_at < now()")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    sqlx::query("INSERT INTO email_verifications (token_hash, user_id, expires_at) VALUES ($1, $2, $3)")
+        .bind(token_hash(&token))
+        .bind(user_id)
+        .bind(Utc::now() + Duration::hours(VERIFY_HOURS))
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+
+    // The token travels in the fragment, so it never reaches a server log or a Referer header.
+    let link = format!("{}/verify#token={token}", state.app_url);
+    let (subject, body) = verification_email(&link);
+    let (mail, to) = (state.mail.clone(), email.to_owned());
+    tokio::spawn(async move {
+        if let Err(e) = mail.send(&to, subject, body).await {
+            tracing::error!(error = ?e, "sending verification email failed");
+        }
+    });
+    Ok(())
+}
+
+fn db_error(e: sqlx::Error) -> ApiError {
+    tracing::error!(error = %e, "database error");
+    ApiError::SERVER
+}
+
+pub async fn verify_email(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<VerifyRequest>,
+) -> Result<Json<Done>, ApiError> {
+    let ip = client_ip(&headers, peer, state.trust_proxy).to_string();
+    if !state.limits.verify.allow(&ip) {
+        return Err(ApiError::RATE_LIMITED);
+    }
+    let invalid = ApiError(StatusCode::BAD_REQUEST, "invalid_token");
+    let token = req.token.trim();
+    if token.is_empty() || token.len() > 128 {
+        return Err(invalid);
+    }
+    let mut tx = state.db.begin().await.map_err(db_error)?;
+    // Single use: the token is consumed even if the account is already verified.
+    let user_id: Option<Uuid> =
+        sqlx::query_scalar("DELETE FROM email_verifications WHERE token_hash = $1 AND expires_at > now() RETURNING user_id")
+            .bind(token_hash(token))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    let Some(user_id) = user_id else { return Err(invalid) };
+    sqlx::query("UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    sqlx::query("DELETE FROM email_verifications WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    tracing::info!(user = %user_id, "email verified");
+    Ok(Json(Done { ok: true }))
+}
+
+pub async fn resend_verification(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Done>, ApiError> {
+    let user = session_user(&state, &headers).await?;
+    if user.email_verified_at.is_some() || !state.require_verification {
+        return Ok(Json(Done { ok: true }));
+    }
+    if !state.limits.resend.allow(&user.id.to_string()) {
+        return Err(ApiError::RATE_LIMITED);
+    }
+    send_verification(&state, user.id, &user.email).await?;
+    Ok(Json(Done { ok: true }))
+}
+
+/// Remove accounts that never verified their address. Their keys were never
+/// used for anything: unverified accounts can't store data.
+pub async fn delete_stale_unverified(db: &PgPool) -> Result<u64, sqlx::Error> {
+    sqlx::query("DELETE FROM users WHERE email_verified_at IS NULL AND created_at < now() - interval '7 days'")
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected())
 }
 
 /// Salt and hash used to burn the same time when the email is unknown.

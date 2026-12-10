@@ -5,6 +5,8 @@ import { Login } from "./screens/Login";
 import { Shell } from "./screens/Shell";
 import { Signup } from "./screens/Signup";
 import { Unlock } from "./screens/Unlock";
+import { VerifyEmail } from "./screens/VerifyEmail";
+import { VerifyLink } from "./screens/VerifyLink";
 
 type State =
   | { kind: "loading" }
@@ -19,6 +21,11 @@ type Page = "login" | "signup";
 const pageFromPath = (): Page => (location.pathname === "/signup" ? "signup" : "login");
 
 export function App() {
+  // The emailed link works without a session, so it is handled before any account state.
+  return location.pathname === "/verify" ? <VerifyLink /> : <Main />;
+}
+
+function Main() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [page, setPage] = useState<Page>(pageFromPath);
 
@@ -77,7 +84,13 @@ export function App() {
     }
     case "locked":
       return <Unlock me={state.me} onDone={() => setState({ kind: "ready", me: state.me })} onLogout={logout} />;
-    case "ready":
-      return <Shell me={state.me} onLogout={logout} />;
+    case "ready": {
+      const { me } = state;
+      return me.user.email_verified ? (
+        <Shell me={me} onLogout={logout} />
+      ) : (
+        <VerifyEmail me={me} onVerified={(latest) => setState({ kind: "ready", me: latest })} onLogout={logout} />
+      );
+    }
   }
 }

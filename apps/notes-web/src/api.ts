@@ -1,7 +1,7 @@
 import type { Kdf, KeyBundle } from "./crypto/client";
 
 export type Me = {
-  user: { id: string; email: string };
+  user: { id: string; email: string; email_verified: boolean };
   plan: { id: string; name: string; storage_limit_bytes: number; storage_used_bytes: number };
   kdf: Kdf;
   keys: { wrapped_account_key: string; public_key: string; wrapped_private_key: string };
@@ -49,6 +49,8 @@ export const api = {
   signup: (email: string, authKey: string, kdf: Kdf, keys: KeyBundle) =>
     call<Me>("/api/auth/signup", { email, auth_key: authKey, kdf, keys }),
   logout: () => call<{ ok: true }>("/api/auth/logout", {}),
+  verifyEmail: (token: string) => call<{ ok: true }>("/api/auth/verify-email", { token }),
+  resendVerification: () => call<{ ok: true }>("/api/auth/resend-verification", {}),
 };
 
 const MESSAGES: Record<string, string> = {
@@ -56,6 +58,8 @@ const MESSAGES: Record<string, string> = {
   invalid_email: "That email doesn't look right.",
   email_taken: "There's already an account with that email. Log in instead.",
   rate_limited: "Too many tries. Wait a few minutes and try again.",
+  invalid_token: "This link has expired or was already used.",
+  unauthorized: "You need to log in first.",
   network: "Couldn't reach the server. Check your connection.",
 };
 

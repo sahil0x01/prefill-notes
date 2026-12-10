@@ -1,0 +1,80 @@
+//! Outgoing email. Used for one thing today: verifying an address.
+//!
+//! Hosted production sends over SMTP (Resend, SES, anything with an SMTP URL).
+//! Self-hosters without a mail server can either turn verification off or log
+//! the messages (`LOG_EMAILS=true`), which is also what local dev uses.
+
+use lettre::{
+    message::Mailbox, transport::smtp::AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+};
+
+pub enum Mailer {
+    Smtp {
+        transport: Box<AsyncSmtpTransport<Tokio1Executor>>,
+        from: Mailbox,
+    },
+    /// Writes the message to the log instead of sending it. Development only:
+    /// the log then contains working verification links.
+    Log,
+}
+
+impl Mailer {
+    /// `smtp_url` like `smtps://user:password@smtp.example.com:465`.
+    pub fn smtp(smtp_url: &str, from: &str) -> anyhow::Result<Self> {
+        let from: Mailbox = from
+            .parse()
+            .map_err(|e| anyhow::anyhow!("MAIL_FROM must look like `prefill Notes <no-reply@example.com>`: {e}"))?;
+        let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(smtp_url)
+            .map_err(|e| anyhow::anyhow!("SMTP_URL is not valid: {e}"))?
+            .build();
+        Ok(Self::Smtp { transport: Box::new(transport), from })
+    }
+
+    pub async fn send(&self, to: &str, subject: &str, body: String) -> anyhow::Result<()> {
+        match self {
+            Self::Smtp { transport, from } => {
+                let message = Message::builder()
+                    .from(from.clone())
+                    .to(to.parse()?)
+                    .subject(subject)
+                    .body(body)?;
+                transport.send(message).await?;
+                Ok(())
+            }
+            Self::Log => {
+                tracing::info!(to, subject, "email not sent (LOG_EMAILS):\n{body}");
+                Ok(())
+            }
+        }
+    }
+}
+
+pub fn verification_email(link: &str) -> (&'static str, String) {
+    (
+        "Verify your email for prefill Notes",
+        format!(
+            "Open this link to verify your email address:\n\n{link}\n\n\
+             It works once and expires in 24 hours. If you didn't create a prefill account, \
+             you can ignore this email.\n"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_email_contains_the_link() {
+        let (subject, body) = verification_email("https://app.example.com/verify#abc");
+        assert!(subject.contains("Verify"));
+        assert!(body.contains("https://app.example.com/verify#abc"));
+    }
+
+    #[test]
+    fn smtp_config_is_validated() {
+        assert!(Mailer::smtp("smtps://u:p@smtp.example.com:465", "prefill Notes <no-reply@example.com>").is_ok());
+        assert!(Mailer::smtp("not a url", "prefill Notes <no-reply@example.com>").is_err());
+        assert!(Mailer::smtp("smtps://u:p@smtp.example.com:465", "not an address").is_err());
+    }
+}

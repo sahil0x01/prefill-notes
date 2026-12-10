@@ -73,6 +73,8 @@ and are not saved, so a reload asks for the password again.
 | `POST /api/auth/signup` `{email, auth_key, kdf, keys}` | `201` + session cookie. `409 email_taken`, `400 invalid_*` |
 | `POST /api/auth/login` `{email, auth_key}` | `200` + session cookie, or a generic `401 invalid_credentials` |
 | `POST /api/auth/logout` | Deletes the session, clears the cookie |
+| `POST /api/auth/verify-email` `{token}` | Confirms the address from the emailed link. No session needed; `400 invalid_token` if expired or used |
+| `POST /api/auth/resend-verification` | Emails a fresh link (older ones stop working). Session required, 3 per 10 min |
 | `GET /api/me` | Account, plan, usage and the wrapped key bundle; `401` without a session |
 
 Sessions are random 256-bit tokens in an `HttpOnly`, `SameSite=Strict` cookie, stored
@@ -80,6 +82,25 @@ as SHA-256 hashes, valid for 30 days. Rate limits are per IP and per email, in m
 
 Needs `AUTH_SECRET` (32+ random characters) in the environment. `COOKIE_SECURE`
 defaults to `true`; `.env.example` turns it off for plain-http local dev.
+
+**Email verification.** A new account starts unverified. It can sign in and unlock, but the
+app shows "Check your email" until the link is opened, and anything that stores data must
+refuse unverified accounts (`user.email_verified` in `GET /api/me`). Links hold a random
+256-bit token in the URL *fragment* (so it never reaches a server log or a `Referer`),
+are stored as SHA-256 hashes, work once, and expire after 24 hours; a new link replaces
+older ones. The link works from any device, and the waiting page notices on its own.
+Accounts still unverified after 7 days are deleted (hourly job), so a typo doesn't hold an
+address forever.
+
+| Setting | |
+| --- | --- |
+| `APP_URL` | Public address of the app, used in links. Required when verification is on |
+| `SMTP_URL`, `MAIL_FROM` | How mail is sent, e.g. `smtps://resend:<api key>@smtp.resend.com:465` and `prefill Notes <no-reply@notes.prefill.here>` |
+| `LOG_EMAILS=true` | Local dev: write the message, link included, to the API log instead of sending it |
+| `REQUIRE_EMAIL_VERIFICATION=false` | Self-hosting without a mail server: accounts are verified at once |
+
+The API refuses to start with verification on and no way to send mail, so a misconfigured
+deploy fails loudly instead of locking everyone out.
 
 **Plans.** Every plan has every feature; plans differ only in storage. They are rows in
 the `plans` table, and `storage_used_bytes` is kept per user to enforce the limit.
@@ -105,8 +126,8 @@ Obsidian Sync $4/mo billed yearly, Notesnook Pro $69.99/yr for 10 GB, Standard N
 Over the limit, an account can still read, export and delete everything; it just can't add
 more until it upgrades or frees space. Billing isn't built yet, so only `free` is assignable.
 
-Not built yet: email verification, password change, and recovering an account with the
-recovery key.
+Not built yet: password change, changing the email address, and recovering an account with
+the recovery key.
 
 ## Waitlist API
 
@@ -145,7 +166,9 @@ Notes brings no Caddy or Postgres of its own:
 
 On the server, `/opt/prefill-notes/.env` (mode 600) holds
 `DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill` and
-`AUTH_SECRET` (`openssl rand -base64 32`). The API refuses to start without `AUTH_SECRET`.
+`AUTH_SECRET` (`openssl rand -base64 32`), `APP_URL=https://app.notes.prefill.here`, `SMTP_URL`
+and `MAIL_FROM` (Resend's SMTP works: `smtps://resend:<api key>@smtp.resend.com:465`, with the
+sending domain verified in Resend). The API refuses to start without them.
 
 ```bash
 cd /opt/prefill-notes && git pull --ff-only

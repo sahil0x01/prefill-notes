@@ -2,6 +2,7 @@
 //! launch waitlist. Zero-knowledge: it stores ciphertext and public keys only.
 
 mod auth;
+mod mail;
 mod util;
 mod waitlist;
 
@@ -31,6 +32,8 @@ pub struct Limits {
     pub signup: RateLimiter,
     pub login_ip: RateLimiter,
     pub login_email: RateLimiter,
+    pub verify: RateLimiter,
+    pub resend: RateLimiter,
 }
 
 impl Limits {
@@ -41,6 +44,8 @@ impl Limits {
             signup: RateLimiter::new(10, TEN_MINUTES),
             login_ip: RateLimiter::new(30, TEN_MINUTES),
             login_email: RateLimiter::new(10, TEN_MINUTES),
+            verify: RateLimiter::new(30, TEN_MINUTES),
+            resend: RateLimiter::new(3, TEN_MINUTES),
         }
     }
 }
@@ -55,6 +60,11 @@ pub struct AppState {
     pub secret: Arc<[u8]>,
     /// Salt and hash burned on logins for unknown emails.
     pub dummy_auth: Arc<([u8; 16], [u8; 32])>,
+    /// New accounts must confirm their email before they can store anything.
+    pub require_verification: bool,
+    pub mail: Arc<mail::Mailer>,
+    /// Public address of the app, used to build links in emails. No trailing slash.
+    pub app_url: Arc<str>,
 }
 
 /// Schema names are interpolated into `CREATE SCHEMA`, so only allow plain identifiers.
@@ -98,6 +108,8 @@ fn router(state: AppState) -> Router {
         .route("/api/auth/signup", post(auth::signup))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/verify-email", post(auth::verify_email))
+        .route("/api/auth/resend-verification", post(auth::resend_verification))
         .route("/api/me", get(auth::me))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -109,6 +121,36 @@ fn env_flag(name: &str, default: bool) -> bool {
         Ok("0" | "false") => false,
         _ => default,
     }
+}
+
+/// Email settings. Verification needs a way to send mail: SMTP in production,
+/// or `LOG_EMAILS=true` to print links in the log (local dev). A self-hoster with
+/// no mail server can set `REQUIRE_EMAIL_VERIFICATION=false` instead.
+fn mail_config(require_verification: bool) -> anyhow::Result<(mail::Mailer, String)> {
+    if !require_verification {
+        tracing::warn!("email verification is off: anyone can use any address");
+        return Ok((mail::Mailer::Log, String::new()));
+    }
+    let app_url = std::env::var("APP_URL").unwrap_or_default().trim_end_matches('/').to_owned();
+    anyhow::ensure!(
+        app_url.starts_with("http://") || app_url.starts_with("https://"),
+        "APP_URL must be the public address of the app, e.g. https://app.notes.prefill.here"
+    );
+    let smtp_url = std::env::var("SMTP_URL").unwrap_or_default();
+    let mailer = if !smtp_url.is_empty() {
+        let from = std::env::var("MAIL_FROM").unwrap_or_default();
+        anyhow::ensure!(!from.is_empty(), "MAIL_FROM is required with SMTP_URL, e.g. `prefill Notes <no-reply@example.com>`");
+        mail::Mailer::smtp(&smtp_url, &from)?
+    } else if env_flag("LOG_EMAILS", false) {
+        tracing::warn!("LOG_EMAILS is on: verification links are written to the log, not emailed");
+        mail::Mailer::Log
+    } else {
+        anyhow::bail!(
+            "email verification is on but no mail is configured. Set SMTP_URL and MAIL_FROM, \
+             or LOG_EMAILS=true for local dev, or REQUIRE_EMAIL_VERIFICATION=false"
+        );
+    };
+    Ok((mailer, app_url))
 }
 
 #[tokio::main]
@@ -139,6 +181,9 @@ async fn main() -> anyhow::Result<()> {
     // Secure cookies are the default; turn off only for plain-http local dev.
     let cookie_secure = env_flag("COOKIE_SECURE", true);
 
+    let require_verification = env_flag("REQUIRE_EMAIL_VERIFICATION", true);
+    let (mail, app_url) = mail_config(require_verification)?;
+
     let schema = std::env::var("DATABASE_SCHEMA").unwrap_or_else(|_| DEFAULT_SCHEMA.into());
     anyhow::ensure!(valid_schema(&schema), "DATABASE_SCHEMA must be a lowercase identifier, got {schema:?}");
 
@@ -164,7 +209,24 @@ async fn main() -> anyhow::Result<()> {
         cookie_secure,
         secret: secret.into_bytes().into(),
         dummy_auth: Arc::new(auth::make_dummy_auth()),
+        require_verification,
+        mail: Arc::new(mail),
+        app_url: app_url.into(),
     };
+    if require_verification {
+        let db = state.db.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+            loop {
+                tick.tick().await;
+                match auth::delete_stale_unverified(&db).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(deleted = n, "removed unverified accounts older than 7 days"),
+                    Err(e) => tracing::error!(error = %e, "unverified account cleanup failed"),
+                }
+            }
+        });
+    }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind, "notes-api listening");
     axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>())
