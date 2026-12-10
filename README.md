@@ -81,9 +81,29 @@ as SHA-256 hashes, valid for 30 days. Rate limits are per IP and per email, in m
 Needs `AUTH_SECRET` (32+ random characters) in the environment. `COOKIE_SECURE`
 defaults to `true`; `.env.example` turns it off for plain-http local dev.
 
-**Plans.** Free is 100 MB of storage with every feature. Paid plans differ by storage
-only. They are rows in the `plans` table (`storage_limit_bytes`); only `free` exists
-until billing lands. `storage_used_bytes` is kept per user for enforcing the limit.
+**Plans.** Every plan has every feature; plans differ only in storage. They are rows in
+the `plans` table, and `storage_used_bytes` is kept per user to enforce the limit.
+
+| Plan | Storage | Monthly | Yearly |
+| --- | --- | --- | --- |
+| Free | 100 MB | $0 | $0 |
+| Plus | 10 GB | $3 | $30 |
+| Pro | 100 GB | $8 | $80 |
+| Self-hosted | your disk | free | free |
+
+Yearly is ten months' price. The landing page's `TIERS` (`apps/landing-web/src/App.tsx`)
+repeats these numbers, so change both together.
+
+Why this is sustainable: object storage (Cloudflare R2) is about $0.015 per GB-month with no
+egress fee, so a completely full Pro account costs ~$1.50 a month to hold and a full Plus
+account ~$0.15, against $6.67 and $2.50 of revenue. A free account at its limit costs
+~$0.0015. The payment processor takes roughly 4% + $0.40 per charge, which hurts the monthly
+price most and is why yearly is discounted. For comparison (late 2026): Bear $29.99/yr,
+Obsidian Sync $4/mo billed yearly, Notesnook Pro $69.99/yr for 10 GB, Standard Notes
+~$90-120/yr. Plus undercuts the 10 GB end and Pro is far cheaper per GB than any of them.
+
+Over the limit, an account can still read, export and delete everything; it just can't add
+more until it upgrades or frees space. Billing isn't built yet, so only `free` is assignable.
 
 Not built yet: email verification, password change, and recovering an account with the
 recovery key.
@@ -108,25 +128,34 @@ psql "$DATABASE_URL" -c "\copy (select email, plan, created_at from prefill_note
 
 ## Deploy
 
-Production runs at <https://notes.prefill.here> on the prefill VPS, next to the
-code and track stacks. Notes brings no Caddy or Postgres of its own:
+Production runs on the prefill VPS, next to the code and track stacks, at two hosts:
+<https://notes.prefill.here> (landing page and waitlist) and <https://app.notes.prefill.here>
+(the Notes app and its API). Add an A/AAAA record for the app host before the first deploy.
+Notes brings no Caddy or Postgres of its own:
 
-- `deploy/compose.prod.yml` runs `notes-web` (the built landing page, served by
-  a small Caddy) and `notes-api` (the waitlist API) on the code stack's network,
-  `prefill-code-prod_default`.
+- `deploy/compose.prod.yml` runs `notes-web` (the landing page), `notes-app` (the
+  Notes app) and `notes-api` on the code stack's network, `prefill-code-prod_default`.
+  The two web containers are static files behind a small Caddy each; the app's has a
+  stricter CSP (`deploy/app.Caddyfile`) that allows WebAssembly for libsodium.
 - The shared Caddy (`/opt/prefill-code/Caddyfile`) terminates HTTPS and routes
-  `/api/*` to `notes-api` and everything else to `notes-web`; the site block is
-  in `deploy/shared-caddy.Caddyfile`.
-- The waitlist is stored in schema `prefill_notes` of the shared Postgres.
+  the app host's `/api/*` to `notes-api` and the rest to `notes-app`. The landing host
+  only forwards `/api/waitlist` and `/api/health`, so the account endpoints aren't reachable
+  there. The site blocks are in `deploy/shared-caddy.Caddyfile`.
+- Accounts and the waitlist are stored in schema `prefill_notes` of the shared Postgres.
 
 On the server, `/opt/prefill-notes/.env` (mode 600) holds
-`DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill`.
+`DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill` and
+`AUTH_SECRET` (`openssl rand -base64 32`). The API refuses to start without `AUTH_SECRET`.
 
 ```bash
 cd /opt/prefill-notes && git pull --ff-only
 docker compose -f deploy/compose.prod.yml up -d --build
 curl -fsS https://notes.prefill.here/api/health
+curl -fsS https://app.notes.prefill.here/api/health
 ```
+
+The shared Caddy needs the updated site blocks too: copy
+`deploy/shared-caddy.Caddyfile` into `/opt/prefill-code/Caddyfile` and reload it.
 
 The code stack's nightly backup dumps the whole shared database, so it covers
 the waitlist.

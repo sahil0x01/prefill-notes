@@ -1,11 +1,31 @@
-# Site block for the shared Caddy on the VPS (/opt/prefill-code/Caddyfile).
-# notes-web and notes-api are aliases on the prefill-code-prod_default network.
+# Site blocks for the shared Caddy on the VPS (/opt/prefill-code/Caddyfile).
+# notes-web, notes-app and notes-api are aliases on the prefill-code-prod_default network.
+
+# Landing page. It only needs the waitlist and the health check, so the account
+# endpoints aren't reachable from this host.
 notes.prefill.here {
+	encode zstd gzip
+	@public path /api/waitlist /api/health
+	handle @public {
+		reverse_proxy notes-api:8080
+	}
+	handle /api/* {
+		respond 404
+	}
+	handle {
+		reverse_proxy notes-web:80
+	}
+}
+
+# The Notes app: sign up, log in, and (soon) the notebooks. Same origin as its
+# API, so the SameSite=Strict session cookie works without CORS.
+# DNS: an A/AAAA record for app.notes.prefill.here pointing at the VPS.
+app.notes.prefill.here {
 	encode zstd gzip
 	handle /api/* {
 		reverse_proxy notes-api:8080
 	}
 	handle {
-		reverse_proxy notes-web:80
+		reverse_proxy notes-app:80
 	}
 }

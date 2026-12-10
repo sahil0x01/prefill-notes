@@ -1,7 +1,7 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { EncryptDemo } from "./components/EncryptDemo";
 import { WaitlistForm } from "./components/WaitlistForm";
-import { PlanProvider } from "./plan";
+import { PlanProvider, usePlan } from "./plan";
 
 export function App() {
   useReveal();
@@ -18,6 +18,7 @@ export function App() {
         <Hero />
         <Screens />
         <YouVsServer />
+        <Pricing />
         <Hosting />
         <Faq />
         <Join />
@@ -112,6 +113,9 @@ function Header() {
         <Logo />
         <div className="flex items-center gap-6">
           <nav aria-label="Sections" className="hidden items-center gap-6 sm:flex">
+            <a href="#pricing" className="text-[13px] text-muted transition-colors duration-100 hover:text-ink">
+              Pricing
+            </a>
             <a href="#hosting" className="text-[13px] text-muted transition-colors duration-100 hover:text-ink">
               Self-hosting
             </a>
@@ -271,15 +275,123 @@ function YouVsServer() {
 
 /* ── hosting ─────────────────────────────────────────────────────── */
 
+/* ── pricing ─────────────────────────────────────────────────────── */
+
+type Tier = {
+  name: string;
+  storage: string;
+  /** Whole dollars. Yearly is ten months' worth: two months free. */
+  monthly: number;
+  yearly: number;
+  note: string;
+};
+
+// Keep in step with the `plans` table in apps/notes-api/migrations.
+const TIERS: Tier[] = [
+  { name: "Free", storage: "100 MB", monthly: 0, yearly: 0, note: "Plenty for text. Every feature included." },
+  { name: "Plus", storage: "10 GB", monthly: 3, yearly: 30, note: "For images, PDFs and canvases." },
+  { name: "Pro", storage: "100 GB", monthly: 8, yearly: 80, note: "For a whole archive of attachments." },
+];
+
+function Price({ tier, yearly }: { tier: Tier; yearly: boolean }) {
+  if (tier.monthly === 0) {
+    return (
+      <p className="mt-5 flex items-baseline gap-1.5">
+        <span className="text-[36px] leading-none font-semibold tracking-tight">$0</span>
+        <span className="text-[14px] text-muted">forever</span>
+      </p>
+    );
+  }
+  const perMonth = yearly ? tier.yearly / 12 : tier.monthly;
+  return (
+    <p className="mt-5">
+      <span className="flex items-baseline gap-1.5">
+        <span className="text-[36px] leading-none font-semibold tracking-tight">${Number.isInteger(perMonth) ? perMonth : perMonth.toFixed(2)}</span>
+        <span className="text-[14px] text-muted">/ month</span>
+      </span>
+      <span className="mt-1.5 block min-h-5 text-[13px] text-muted">
+        {yearly ? `$${tier.yearly} billed yearly, 2 months free` : "billed monthly"}
+      </span>
+    </p>
+  );
+}
+
+function Pricing() {
+  const [yearly, setYearly] = useState(true);
+  const [, setPlan] = usePlan();
+  return (
+    <section id="pricing" className="border-b border-hair py-20 sm:py-28">
+      <Container>
+        <div className="reveal flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <H2>Pricing</H2>
+            <p className="mt-3 max-w-[480px] text-[16px] leading-[1.6] text-muted">
+              Every plan has every feature. You only pay for more storage.
+            </p>
+          </div>
+          <div role="group" aria-label="Billing period" className="notch-sm flex self-start bg-hair p-[1px] sm:self-auto">
+            {[
+              { value: true, label: "Yearly" },
+              { value: false, label: "Monthly" },
+            ].map(({ value, label }) => (
+              <button
+                key={label}
+                aria-pressed={yearly === value}
+                onClick={() => setYearly(value)}
+                className={`notch-sm px-4 py-1.5 text-[13px] transition-colors duration-100 ${
+                  yearly === value ? "bg-ink text-paper" : "bg-paper text-muted hover:text-ink"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-10 grid gap-6 md:grid-cols-3">
+          {TIERS.map((tier) => (
+            <div key={tier.name} className="reveal notch flex bg-ink p-[1px]">
+              <div className="notch flex flex-1 flex-col bg-paper p-7">
+                <p className="text-[15px] font-semibold">{tier.name}</p>
+                <Price tier={tier} yearly={yearly} />
+                <p className="mt-6 border-t border-hair pt-5 font-mono text-[13px]">{tier.storage} of storage</p>
+                <p className="mt-2 text-[14px] leading-[1.55] text-muted">{tier.note}</p>
+                <button
+                  onClick={() => {
+                    setPlan("hosted");
+                    scrollToJoin();
+                  }}
+                  className="mt-7 self-start text-[14px] font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink"
+                >
+                  Join the waitlist
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="reveal mt-6 text-[13px] leading-[1.6] text-muted">
+          Prices in US dollars. Paid plans open after launch. If you go over your storage you can still read, export and
+          delete everything; you just can't add more until you upgrade or free up space.
+        </p>
+      </Container>
+    </section>
+  );
+}
+
 function Hosting() {
   return (
     <section id="hosting" className="border-b border-hair py-20 sm:py-28">
-      <Container className="grid gap-6 md:grid-cols-2">
+      <Container className="grid items-center gap-8 md:grid-cols-[1fr_1.2fr]">
+        <div className="reveal">
+          <H2>Or host it yourself</H2>
+          <p className="mt-3 max-w-[420px] text-[16px] leading-[1.6] text-muted">
+            The same code runs on your own server, with no storage limit and no fee.
+          </p>
+        </div>
         <div className="reveal notch bg-ink p-[1px]">
           <div className="notch flex h-full flex-col bg-ink p-7 text-paper sm:p-9">
-            <p className="text-[22px] font-semibold tracking-tight">Host it yourself</p>
+            <p className="text-[22px] font-semibold tracking-tight">Free and MIT licensed</p>
             <p className="mt-1 text-[15px] text-paper/60">
-              Free and MIT licensed.{" "}
               <a href={REPO_URL} target="_blank" rel="noreferrer" className="underline decoration-paper/30 underline-offset-4 hover:decoration-paper">
                 Code on GitHub
               </a>
@@ -288,19 +400,6 @@ function Hosting() {
               <span className="text-paper/45">$ </span>docker compose up -d
               <span aria-hidden className="block-cursor ml-2" />
             </pre>
-          </div>
-        </div>
-        <div className="reveal notch bg-ink p-[1px]">
-          <div className="notch flex h-full flex-col bg-paper p-7 sm:p-9">
-            <p className="text-[22px] font-semibold tracking-tight">Or let us host it</p>
-            <p className="mt-1 text-[15px] text-muted">
-              Free for 100 MB, with every feature. Need more room? Paid plans add storage, monthly or yearly. Prices go to the waitlist first.
-            </p>
-            <div className="mt-8 border-t border-hair pt-6">
-              <button onClick={scrollToJoin} className="text-[14px] font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
-                Join the waitlist
-              </button>
-            </div>
           </div>
         </div>
       </Container>
@@ -313,7 +412,7 @@ function Hosting() {
 const FAQ: [string, string][] = [
   ["Can you read my notes?", "No. The key is made from your password in your browser and never sent to us."],
   ["What if I forget my password?", "Use the recovery key you get at signup. Lose both and the notes can't be decrypted."],
-  ["What does it cost?", "Hosted Notes is free for up to 100 MB of storage, with every feature included. Paid plans add more storage. Self-hosting is free with no limit."],
+  ["What does it cost?", "Hosted Notes is free for up to 100 MB, with every feature included. Plus is $3 a month for 10 GB and Pro is $8 a month for 100 GB, or two months free if you pay yearly. Self-hosting is free with no limit."],
   ["Can I share a notebook?", "Not in the first version."],
   ["When does it open?", "No date yet. The waitlist hears first."],
 ];
