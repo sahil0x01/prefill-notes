@@ -153,7 +153,7 @@ export function Shell({
   };
 
   const exportPage = (p: Entry<Page>) => {
-    const x = exportOf(p.data);
+    const x = exportOf(p.data, (b) => notes.images.get(b)?.data.data);
     download(`${fileName(p.data.title)}.${x.ext}`, x.text, x.mime);
   };
 
@@ -253,7 +253,7 @@ export function Shell({
         </div>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <Workspace
-            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onNewCanvas: newCanvas, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar }}
+            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onNewCanvas: newCanvas, createDrawing: () => notes.createCanvas("", "Untitled drawing"), images: notes.images, saveImage: notes.createImage, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar }}
           />
         </main>
       </div>

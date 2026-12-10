@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  add, anchor, arrowPath, contentBounds, duplicate, emptyDoc, fitView, glue, hit, move, nearestSide, parse, remove, reorder, route, serialize,
-  simplify, textOf, toSvg, update, within, zoomAt, type Arrow, type Box, type Doc,
+  add, align, anchor, arrowPath, contentBounds, duplicate, emptyDoc, fitView, glue, hit, move, nearestSide, parse, remove, reorder, route, serialize,
+  simplify, distribute, group, restyle, ungroup, withGroups, textOf, toSvg, update, within, zoomAt, type Arrow, type Box, type Doc,
 } from "./draw.ts";
 
 const box = (id: string, x: number, y: number, w = 160, h = 72): Box => ({ t: "box", id, x, y, w, h, title: id, sub: "", style: "plain" });
@@ -15,7 +15,7 @@ test("parse is defensive and round-trips", () => {
   for (const bad of ["", "nope", "[]", '{"els":5}', "null"]) assert.deepEqual(parse(bad), emptyDoc());
   const messy = parse(JSON.stringify({ els: [
     { t: "box", id: "x", x: "far", y: 1e12, title: 5 }, { t: "box", id: "x" }, { t: "mystery", id: "m" }, { id: "" },
-    { t: "image", id: "i", src: "javascript:alert(1)" }, { t: "pen", id: "p", pts: [1, 2] },
+    { t: "pen", id: "p", pts: [1, 2] },
   ] }));
   assert.equal(messy.els.length, 1);
   assert.equal(messy.els[0].t === "box" && messy.els[0].x, 0);
@@ -120,4 +120,41 @@ test("text for search, bounds and svg export", () => {
   assert.match(svg, /^<svg /);
   assert.match(svg, /&lt;b&gt;&amp;/);
   assert.equal(add(emptyDoc(), box("z", 0, 0)).els.length, 1);
+});
+
+test("groups pull their members in; locked elements can't be hit", () => {
+  let d = doc(box("a", 0, 0), box("b", 300, 0), box("c", 600, 0));
+  d = group(d, ["a", "b"], "g1");
+  assert.deepEqual(withGroups(d, ["a"]), ["a", "b"]);
+  assert.deepEqual(withGroups(d, ["c"]), ["c"]);
+  assert.deepEqual(withGroups(ungroup(d, ["b"]), ["a"]), ["a"]);
+  assert.equal(group(d, ["c"], "x"), d); // one element is not a group
+  d = restyle(d, ["c"], { locked: true });
+  assert.equal(hit(d, { x: 610, y: 10 }, 6), null);
+  assert.deepEqual(within(d, { x: 590, y: 0, w: 50, h: 50 }), []);
+  assert.equal(hit(restyle(d, ["c"], { locked: false }), { x: 610, y: 10 }, 6), "c");
+});
+
+test("restyle only touches what a property applies to; parse keeps valid style", () => {
+  const d = doc(box("a", 0, 0), arrow("r", { x: 0, y: 0 }, { x: 9, y: 9 }));
+  const out = restyle(d, ["a", "r"], { shape: "ellipse", dashed: true, color: "#e03131", weight: 4 });
+  assert.equal((out.els[0] as Box).shape, "ellipse");
+  assert.equal((out.els[0] as unknown as Arrow).dashed, undefined);
+  assert.equal((out.els[1] as Arrow).dashed, true);
+  assert.equal((out.els[1] as Arrow).color, "#e03131");
+  const back = parse(serialize(out));
+  assert.deepEqual(back, out);
+  const bad = parse(JSON.stringify({ els: [{ t: "box", id: "a", color: "red; x", fill: "#12", shape: "star", weight: 3 }] }));
+  const b = bad.els[0] as Box;
+  assert.deepEqual([b.color, b.fill, b.shape, b.weight], [undefined, undefined, undefined, undefined]);
+});
+
+test("straight arrows are one segment; align and distribute", () => {
+  const d = doc(box("a", 0, 0), box("b", 400, 100), { ...arrow("r", { x: 0, y: 0, to: "a", side: "right" }, { x: 0, y: 0, to: "b", side: "left" }), straight: true });
+  assert.equal(arrowPath(d, d.els[2] as Arrow).length, 2);
+  assert.equal(align(d, ["a", "b"], "left").els[1].t === "box" && (align(d, ["a", "b"], "left").els[1] as Box).x, 0);
+  assert.equal((align(d, ["a", "b"], "middle").els[0] as Box).y, 50 - 0);
+  const row = doc(box("a", 0, 0, 100), box("b", 150, 0, 100), box("c", 700, 0, 100));
+  const out = distribute(row, ["a", "b", "c"], "x");
+  assert.deepEqual(out.els.map((e) => (e as Box).x), [0, 350, 700]);
 });

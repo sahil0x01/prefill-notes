@@ -131,12 +131,20 @@ menu has close others / to the right / all, reopen closed tab, split, show in si
 path and export. Shortcuts: Ctrl/⌘ \\ split right (⇧ for down), Alt W close, Alt ⇧ T reopen,
 Alt P pin, Alt N new page, Alt B sidebar, Alt [ and ] previous/next tab, Alt 1-9 jump to a tab.
 
-**Drawings.** A page can be a drawing board (new drawing: sidebar, `Alt D`). Boxes, sticky notes,
-text, pen strokes, images and arrows on an infinite, zoomable dot grid. Arrows glue to the sides
-of boxes and re-route at right angles when you move them. A drawing is stored as JSON in the page
-body, so it is encrypted, versioned and synced exactly like a text page (`notes/draw.ts` is the
-pure model; `screens/Canvas.tsx` the board). Keys: V select, H pan, R box, A arrow, P pen, T text,
-S sticky, I image; Del, ⌘Z / ⇧⌘Z, ⌘D duplicate, ⇧1 fit. Export is SVG.
+**Drawings.** A page can be a drawing board (new drawing: sidebar, `Alt D`), on an infinite,
+zoomable dot grid. Rectangles, ellipses and diamonds with text, lines and arrows (glued to shapes,
+re-routed at right angles or straight, dashed, labelled), pen, text, sticky notes and images.
+Stroke colour, fill, width and style from the properties panel; select, marquee, resize, copy and
+paste, duplicate, group, lock, align and distribute, layer order, eraser, snap-to-grid, undo and
+redo, export to PNG or SVG. Keys: V H R D O A L P T S I E, Del, ⌘Z, ⌘C/⌘X/⌘V, ⌘D, ⌘G, ⇧⌘L, ⇧1 fit,
+G grid, Q keep tool.
+
+A drawing is JSON in the page body (`notes/draw.ts` is the pure model, `screens/Canvas.tsx` the
+board), so it is encrypted, versioned and synced like a text page. Images are separate encrypted
+records the drawing points to, so a drawing stays small however many pictures it holds. There is no
+size cap beyond the plan's storage; pictures nothing refers to are cleaned up after a day. Type
+`/` in a text page to embed a drawing (saved as a `::drawing[id]` line); the embed is a live,
+theme-coloured preview that opens the drawing on click.
 
 **Pixel icons.** Controls are icons, not words: 16x16 bitmaps with 1px strokes, drawn in
 `src/icons-art.ts` with a few line and box primitives so diagonals step like pixel art, and

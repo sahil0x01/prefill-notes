@@ -3,7 +3,7 @@ import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { Icon, type IconName } from "../icons";
 import { TYPE_PAGE, TYPE_TAB, dragHas, dragging } from "../notes/dnd";
 import { pathOf, type Folder } from "../notes/tree";
-import type { Entry, Page } from "../notes/types";
+import type { Entry, Page, Picture } from "../notes/types";
 import { MAX_GROUPS, leafCount, type Action, type Edge, type Leaf, type Workspace } from "../notes/workspace";
 import { Editor } from "./Editor";
 import { Canvas } from "./Canvas";
@@ -17,6 +17,10 @@ export type GroupCtx = {
   onEdit: (id: string, patch: Partial<Pick<Page, "title" | "body" | "notebook">>) => void;
   onNewPage: () => void;
   onNewCanvas: () => void;
+  /** A drawing made from inside a text page: created, not opened. */
+  createDrawing: () => string;
+  images: Map<string, Entry<Picture>>;
+  saveImage: (dataUrl: string) => string;
   onReveal: (page: string) => void;
   onExport: (page: Entry<Page>) => void;
   sidebarOpen: boolean;
@@ -348,9 +352,9 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
         <div className="h-full overflow-y-auto">
           {active ? (
             isCanvas(active.data) ? (
-              <Canvas key={`${leaf.id}:${active.id}`} page={active} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+              <Canvas key={`${leaf.id}:${active.id}`} page={active} images={ctx.images} saveImage={ctx.saveImage} onChange={(patch) => ctx.onEdit(active.id, patch)} />
             ) : (
-              <Editor key={`${leaf.id}:${active.id}`} page={active} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+              <Editor key={`${leaf.id}:${active.id}`} page={active} drawings={{ pages: ctx.pages, images: ctx.images, open: (id) => dispatch({ type: "open", page: id }), create: ctx.createDrawing }} onChange={(patch) => ctx.onEdit(active.id, patch)} />
             )
           ) : (
             <div className="grid h-full min-h-[40dvh] place-items-center text-muted">

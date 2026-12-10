@@ -22,7 +22,8 @@ use crate::{
 
 /// One record's ciphertext is capped at 1 MiB. Anything bigger (attachments)
 /// will go to object storage, not through here.
-const MAX_RECORD_BYTES: usize = 1024 * 1024;
+/// A sanity bound on one write, not a product limit: what a person may keep is their plan's storage.
+pub const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
 /// A 24-byte nonce plus a 16-byte tag is the least any sealed record can be.
 const MIN_RECORD_BYTES: usize = 40;
 const PAGE_DEFAULT: i64 = 100;

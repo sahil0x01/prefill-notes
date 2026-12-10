@@ -127,7 +127,12 @@ fn router(state: AppState) -> Router {
         .route("/api/account/password", post(account::change_password))
         .route("/api/account/recovery-key", post(account::rotate_recovery_key))
         .route("/api/records", get(records::list))
-        .route("/api/records/{id}", put(records::put).delete(records::delete))
+        .route(
+            "/api/records/{id}",
+            put(records::put)
+                .delete(records::delete)
+                .layer(axum::extract::DefaultBodyLimit::max(records::MAX_RECORD_BYTES * 4 / 3 + 4096)),
+        )
         .route("/api/me", get(auth::me))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

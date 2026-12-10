@@ -21,7 +21,10 @@ export type Page = {
   updated: number;
 };
 
-export type Content = Notebook | Page;
+/** The pixels of an image on a drawing: its own record so a drawing itself stays small. */
+export type Picture = { type: "image"; data: string; created: number };
+
+export type Content = Notebook | Page | Picture;
 
 /** A decrypted record plus the version the server last confirmed. */
 export type Entry<T extends Content = Content> = { id: string; version: number; data: T };
@@ -29,10 +32,13 @@ export type Entry<T extends Content = Content> = { id: string; version: number; 
 export const isNotebook = (e: Entry): e is Entry<Notebook> => e.data.type === "notebook";
 export const isPage = (e: Entry): e is Entry<Page> => e.data.type === "page";
 
+export const isPicture = (e: Entry): e is Entry<Picture> => e.data.type === "image";
+
 export function isContent(value: unknown): value is Content {
   const v = value as Content | null;
   if (!v || typeof v !== "object") return false;
   if (v.type === "notebook") return typeof v.name === "string";
   if (v.type === "page") return typeof v.notebook === "string" && typeof v.title === "string" && typeof v.body === "string";
+  if (v.type === "image") return typeof v.data === "string" && v.data.startsWith("data:image/");
   return false;
 }

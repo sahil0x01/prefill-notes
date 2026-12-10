@@ -3,6 +3,7 @@
 /** The words of a markdown body without its syntax, for searching and snippets. */
 export function plainText(markdown: string): string {
   return markdown
+    .replace(/^::drawing\[[^\]]*\]\s*$/gm, "") // embedded drawings
     .replace(/```[^\n]*\n?/g, "") // code fences
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1") // links and images keep their label
     .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/gm, "") // block markers

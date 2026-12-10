@@ -1,8 +1,8 @@
-import { emptyDoc, serialize } from "./draw";
+import { emptyDoc, parse, serialize } from "./draw";
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { api, ApiError, errorMessage } from "../api";
 import { vault } from "../crypto/client";
-import { isContent, isNotebook, isPage, type Content, type Entry, type Notebook, type Page } from "./types";
+import { isContent, isNotebook, isPage, isPicture, type Content, type Entry, type Notebook, type Page } from "./types";
 
 export type Status = "loading" | "ready" | "error";
 /** `error` carries a message; `offline` means the write is waiting to retry. */
@@ -211,14 +211,32 @@ export function useNotes(onUsage: (bytes: number) => void) {
     }
   }
 
+  /** Store an image's pixels as their own record; the drawing refers to it by id. */
+  const createImage = (data: string) => create({ type: "image", data, created: Date.now() });
+
   const all = [...entries.current.values()];
   const notebooks = all.filter(isNotebook).sort((a, b) => a.data.created - b.data.created);
   const pages = all.filter(isPage);
+  const images = new Map(all.filter(isPicture).map((e) => [e.id, e]));
+
+  // Pictures that no drawing refers to any more (deleted from a board, or the board was deleted)
+  // are removed after a day, so they stop using storage. A day, not sooner: a drawing edited
+  // offline on another device may not have synced yet.
+  const orphanKey = state.status === "ready" ? `${pages.length}:${images.size}` : "";
+  useEffect(() => {
+    if (!orphanKey) return;
+    const used = new Set<string>();
+    for (const p of pages) if (p.data.kind === "canvas") for (const el of parse(p.data.body).els) if (el.t === "image") used.add(el.blob);
+    const stale = [...images.values()].filter((i) => !used.has(i.id) && Date.now() - i.data.created > 24 * 3600_000).map((i) => i.id);
+    if (stale.length) void remove(stale);
+  }, [orphanKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
     ...state,
     notebooks,
     pages,
+    images,
+    createImage,
     retry: () => {
       setState({ status: "loading" });
       pull().then(

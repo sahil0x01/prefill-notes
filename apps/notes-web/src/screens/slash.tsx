@@ -3,6 +3,8 @@ import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from "@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Icon, type IconName } from "../icons";
 
+export type DrawingChoice = { id: string; title: string };
+export type DrawingSource = { list: () => DrawingChoice[]; create: () => string };
 type Cmd = { icon: IconName; title: string; keywords: string; hint?: string; run: (e: Editor, r: Range) => void };
 
 const line = (e: Editor, r: Range) => e.chain().focus().deleteRange(r);
@@ -21,10 +23,18 @@ const COMMANDS: Cmd[] = [
   { icon: "rule", title: "Divider", keywords: "line rule hr separator", hint: "---", run: (e, r) => line(e, r).setHorizontalRule().run() },
 ];
 
-const filter = (query: string) => {
+const filter = (query: string, source: DrawingSource | null) => {
   const q = query.trim().toLowerCase();
-  if (!q) return COMMANDS;
-  return COMMANDS.filter((c) => c.title.toLowerCase().includes(q) || c.keywords.includes(q)).sort(
+  const insert = (id: string) => (e: Editor, r: Range) => line(e, r).insertContent([{ type: "drawing", attrs: { id } }, { type: "paragraph" }]).run();
+  const drawings: Cmd[] = source
+    ? [
+        { icon: "canvas", title: "New drawing", keywords: "canvas whiteboard sketch diagram draw", run: (e, r) => insert(source.create())(e, r) },
+        ...source.list().map((d): Cmd => ({ icon: "canvas", title: `Drawing: ${d.title || "Untitled drawing"}`, keywords: "embed canvas", run: insert(d.id) })),
+      ]
+    : [];
+  const COMMANDS_ALL = [...COMMANDS, ...drawings];
+  if (!q) return COMMANDS_ALL.slice(0, 14);
+  return COMMANDS_ALL.filter((c) => c.title.toLowerCase().includes(q) || c.keywords.includes(q)).sort(
     (a, b) => Number(b.title.toLowerCase().startsWith(q)) - Number(a.title.toLowerCase().startsWith(q)),
   );
 };
@@ -85,8 +95,9 @@ function place(el: HTMLElement, rect: (() => DOMRect | null) | null | undefined)
   el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 268))}px`;
 }
 
-export const SlashCommand = Extension.create({
+export const SlashCommand = Extension.create<{ drawings: DrawingSource | null }>({
   name: "slashCommand",
+  addOptions: () => ({ drawings: null }),
   addProseMirrorPlugins() {
     return [
       Suggestion<Cmd, Cmd>({
@@ -94,7 +105,7 @@ export const SlashCommand = Extension.create({
         char: "/",
         // never inside a code block, where a slash is just a slash
         allow: ({ state, range }) => !state.doc.resolve(range.from).parent.type.spec.code,
-        items: ({ query }) => filter(query),
+        items: ({ query }) => filter(query, this.options.drawings),
         command: ({ editor, range, props }) => props.run(editor, range),
         render: () => {
           let view: ReactRenderer<ListHandle, SuggestionProps<Cmd, Cmd>> | null = null;

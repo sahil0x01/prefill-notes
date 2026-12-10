@@ -181,6 +181,27 @@ const ART = {
   image: draw((c) => (c.rect(2, 3, 13, 10), c.rect(4, 5, 2, 2), c.line(2, 12, 6, 8), c.line(6, 8, 9, 11), c.line(9, 11, 11, 9), c.line(11, 9, 14, 12))),
   minus: draw((c) => c.h(3, 8, 10)),
   fit: draw((c) => (c.h(2, 2, 4), c.v(2, 2, 4), c.h(10, 2, 4), c.v(13, 2, 4), c.h(2, 13, 4), c.v(2, 10, 4), c.h(10, 13, 4), c.v(13, 10, 4))),
+  rect: draw((c) => c.rect(2, 3, 12, 10)),
+  ellipse: draw((c) => c.glyph(2, 3, ["...######...", "..#......#..", ".#........#.", "#..........#", "#..........#", "#..........#", "#..........#", ".#........#.", "..#......#..", "...######..."])),
+  diamond: draw((c) => (c.line(8, 2, 14, 8), c.line(14, 8, 8, 14), c.line(8, 14, 2, 8), c.line(2, 8, 8, 2))),
+  line: draw((c) => c.line(3, 13, 13, 3)),
+  elbow: draw((c) => (c.h(2, 4, 7), c.v(8, 4, 8), c.h(8, 11, 6))),
+  eraser: draw((c) => (c.rect(2, 6, 12, 6), c.v(6, 6, 6), c.fill(2, 6, 4, 6))),
+  lock: draw((c) => (c.v(5, 3, 5), c.v(10, 3, 5), c.h(6, 2, 4), c.rect(3, 7, 10, 7), c.fill(7, 10, 2, 2))),
+  group: draw((c) => (c.rect(2, 2, 12, 12), c.rect(4, 4, 4, 4), c.rect(8, 8, 4, 4))),
+  "align-l": draw((c) => (c.v(2, 2, 12), c.h(4, 4, 9), c.h(4, 10, 5))),
+  "align-c": draw((c) => (c.v(8, 2, 12), c.h(3, 4, 11), c.h(5, 10, 7))),
+  "align-r": draw((c) => (c.v(13, 2, 12), c.h(3, 4, 9), c.h(7, 10, 5))),
+  "align-t": draw((c) => (c.h(2, 2, 12), c.v(4, 4, 9), c.v(10, 4, 5))),
+  "align-m": draw((c) => (c.h(2, 8, 12), c.v(4, 3, 11), c.v(10, 5, 7))),
+  "align-b": draw((c) => (c.h(2, 13, 12), c.v(4, 4, 9), c.v(10, 7, 6))),
+  "dist-h": draw((c) => (c.v(2, 2, 12), c.v(13, 2, 12), c.rect(6, 5, 4, 6))),
+  "dist-v": draw((c) => (c.h(2, 2, 12), c.h(2, 13, 12), c.rect(5, 6, 6, 4))),
+  front: draw((c) => (c.rect(2, 2, 8, 8), c.fill(6, 6, 8, 8))),
+  back: draw((c) => (c.fill(2, 2, 8, 8), c.rect(6, 6, 8, 8))),
+  grid: draw((c) => {
+    for (const x of [2, 7, 12]) for (const y of [2, 7, 12]) c.fill(x, y, 2, 2);
+  }),
   h3: draw((c) => (H(c), c.h(9, 4, 5), c.v(13, 5, 2), c.h(10, 7, 4), c.v(13, 8, 3), c.h(9, 11, 5))),
 } satisfies Record<string, string[]>;
 

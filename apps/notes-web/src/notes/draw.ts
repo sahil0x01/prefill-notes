@@ -5,17 +5,26 @@
  */
 export type Side = "top" | "right" | "bottom" | "left";
 export type BoxStyle = "plain" | "dark" | "dashed";
+export type Shape = "rect" | "ellipse" | "diamond";
+export type Weight = 1 | 2 | 4;
+/** Colours are #rrggbb; absent means the theme's ink (or paper, for a fill). */
+export const PALETTE = ["#e03131", "#f08c00", "#2f9e44", "#1971c2", "#6741d9", "#c2255c"] as const;
+export const TINTS = ["#ffc9c9", "#ffec99", "#b2f2bb", "#a5d8ff", "#d0bfff", "#fcc2d7"] as const;
+const HEX = /^#[0-9a-fA-F]{6}$/;
+/** On every element: a group it belongs to, and whether it is locked in place. */
+type Common = { group?: string; locked?: boolean };
 
 /** One end of an arrow: a free point, or glued to a side of another element. */
 export type End = { x: number; y: number; to?: string; side?: Side };
 
-export type Box = { t: "box"; id: string; x: number; y: number; w: number; h: number; title: string; sub: string; style: BoxStyle };
-export type Sticky = { t: "sticky"; id: string; x: number; y: number; w: number; h: number; text: string };
-export type Label = { t: "text"; id: string; x: number; y: number; text: string; size: 1 | 2 | 3; bold: boolean };
+export type Box = Common & { t: "box"; id: string; x: number; y: number; w: number; h: number; title: string; sub: string; style: BoxStyle; shape?: Shape; color?: string; fill?: string; weight?: Weight };
+export type Sticky = Common & { t: "sticky"; id: string; x: number; y: number; w: number; h: number; text: string };
+export type Label = Common & { t: "text"; id: string; x: number; y: number; text: string; size: 1 | 2 | 3; bold: boolean; color?: string };
 /** A pen stroke: flat x,y pairs. */
-export type Pen = { t: "pen"; id: string; pts: number[] };
-export type Arrow = { t: "arrow"; id: string; a: End; b: End; label: string; dashed: boolean; head: boolean };
-export type Pic = { t: "image"; id: string; x: number; y: number; w: number; h: number; src: string };
+export type Pen = Common & { t: "pen"; id: string; pts: number[]; color?: string; weight?: Weight };
+export type Arrow = Common & { t: "arrow"; id: string; a: End; b: End; label: string; dashed: boolean; head: boolean; straight?: boolean; color?: string; weight?: Weight };
+/** An image on the board. The pixels live in their own record (`blob`), so the drawing stays small. */
+export type Pic = Common & { t: "image"; id: string; x: number; y: number; w: number; h: number; blob: string };
 export type El = Box | Sticky | Label | Pen | Arrow | Pic;
 export type Doc = { v: 1; els: El[] };
 
@@ -26,8 +35,6 @@ export type View = { x: number; y: number; k: number };
 export const GRID = 8;
 export const MIN_K = 0.2;
 export const MAX_K = 3;
-export const MAX_ELS = 2000;
-export const MAX_BYTES = 900_000; // a record may be at most 1 MiB once encrypted
 export const TEXT_SIZES = [13, 16, 22] as const;
 const STUB = 24;
 
@@ -38,7 +45,7 @@ export const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.ma
 // ── reading and writing
 
 const num = (v: unknown, d = 0) => (typeof v === "number" && Number.isFinite(v) ? clamp(v, -1e6, 1e6) : d);
-const str = (v: unknown, max = 5000) => (typeof v === "string" ? v.slice(0, max) : "");
+const str = (v: unknown) => (typeof v === "string" ? v : "");
 const SIDES = new Set(["top", "right", "bottom", "left"]);
 
 function readEnd(v: any): End {
@@ -59,13 +66,13 @@ export function parse(body: string): Doc {
   if (!raw || !Array.isArray(raw.els)) return emptyDoc();
   const seen = new Set<string>();
   const els: El[] = [];
-  for (const v of raw.els.slice(0, MAX_ELS)) {
+  for (const v of raw.els) {
     if (!v || typeof v.id !== "string" || !v.id || v.id.length > 64 || seen.has(v.id)) continue;
     const id = v.id as string;
     let el: El | null = null;
     switch (v.t) {
       case "box":
-        el = { t: "box", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 160), 24, 5000), h: clamp(num(v.h, 72), 24, 5000), title: str(v.title, 300), sub: str(v.sub, 300), style: v.style === "dark" || v.style === "dashed" ? v.style : "plain" };
+        el = { t: "box", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 160), 24, 5000), h: clamp(num(v.h, 72), 24, 5000), title: str(v.title), sub: str(v.sub), style: v.style === "dark" || v.style === "dashed" ? v.style : "plain" };
         break;
       case "sticky":
         el = { t: "sticky", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 240), 64, 5000), h: clamp(num(v.h, 112), 48, 5000), text: str(v.text) };
@@ -74,22 +81,32 @@ export function parse(body: string): Doc {
         el = { t: "text", id, x: num(v.x), y: num(v.y), text: str(v.text), size: v.size === 1 || v.size === 3 ? v.size : 2, bold: v.bold === true };
         break;
       case "pen":
-        if (Array.isArray(v.pts) && v.pts.length >= 4) el = { t: "pen", id, pts: v.pts.slice(0, 20000).map((n: unknown) => num(n)).filter((_: number, i: number, a: number[]) => i < a.length - (a.length % 2)) };
+        if (Array.isArray(v.pts) && v.pts.length >= 4) el = { t: "pen", id, pts: v.pts.map((n: unknown) => num(n)).filter((_: number, i: number, a: number[]) => i < a.length - (a.length % 2)) };
         break;
       case "arrow":
-        el = { t: "arrow", id, a: readEnd(v.a), b: readEnd(v.b), label: str(v.label, 200), dashed: v.dashed === true, head: v.head !== false };
+        el = { t: "arrow", id, a: readEnd(v.a), b: readEnd(v.b), label: str(v.label), dashed: v.dashed === true, head: v.head !== false };
         break;
       case "image":
-        if (typeof v.src === "string" && v.src.startsWith("data:image/") && v.src.length <= MAX_BYTES) el = { t: "image", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 200), 16, 5000), h: clamp(num(v.h, 150), 16, 5000), src: v.src };
+        if (typeof v.blob === "string" && v.blob) el = { t: "image", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 200), 16, 50000), h: clamp(num(v.h, 150), 16, 50000), blob: v.blob.slice(0, 64) };
         break;
     }
-    if (el) (seen.add(id), els.push(el));
+    if (el) {
+      const x = el as El & { color?: string; fill?: string; weight?: Weight; shape?: Shape; group?: string; locked?: boolean; straight?: boolean };
+      if (typeof v.color === "string" && HEX.test(v.color) && el.t !== "sticky" && el.t !== "image") x.color = v.color;
+      if (typeof v.fill === "string" && HEX.test(v.fill) && el.t === "box") x.fill = v.fill;
+      if ((v.weight === 1 || v.weight === 4) && (el.t === "box" || el.t === "pen" || el.t === "arrow")) x.weight = v.weight;
+      if ((v.shape === "ellipse" || v.shape === "diamond") && el.t === "box") x.shape = v.shape;
+      if (v.straight === true && el.t === "arrow") x.straight = true;
+      if (typeof v.group === "string" && v.group) x.group = v.group.slice(0, 64);
+      if (v.locked === true) x.locked = true;
+      seen.add(id);
+      els.push(el);
+    }
   }
   return { v: 1, els };
 }
 
 export const serialize = (d: Doc): string => JSON.stringify(d);
-export const sizeOf = (d: Doc): number => serialize(d).length;
 export const byId = (d: Doc, id: string | undefined): El | undefined => (id ? d.els.find((e) => e.id === id) : undefined);
 
 // ── geometry
@@ -162,6 +179,7 @@ export function route(a: Pt, sa: Side | undefined, b: Pt, sb: Side | undefined):
 export function arrowPath(d: Doc, a: Arrow): Pt[] {
   const s = endPoint(d, a.a);
   const e = endPoint(d, a.b);
+  if (a.straight) return [{ x: s.x, y: s.y }, { x: e.x, y: e.y }];
   return route({ x: s.x, y: s.y }, s.side, { x: e.x, y: e.y }, e.side);
 }
 
@@ -206,7 +224,7 @@ export function contentBounds(d: Doc, ids?: Iterable<string>, measure?: Measure)
 const hits = (a: Rect, b: Rect) => a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y;
 
 /** Elements touching a rectangle (for marquee selection). */
-export const within = (d: Doc, r: Rect, measure?: Measure): string[] => d.els.filter((e) => hits(boundsOf(d, e, measure), r)).map((e) => e.id);
+export const within = (d: Doc, r: Rect, measure?: Measure): string[] => d.els.filter((e) => !e.locked && hits(boundsOf(d, e, measure), r)).map((e) => e.id);
 
 function distToPath(pts: Pt[], p: Pt): number {
   let best = Infinity;
@@ -223,6 +241,7 @@ function distToPath(pts: Pt[], p: Pt): number {
 export function hit(d: Doc, p: Pt, tol: number, measure?: Measure): string | null {
   for (let i = d.els.length - 1; i >= 0; i--) {
     const e = d.els[i];
+    if (e.locked) continue;
     if (e.t === "arrow") {
       if (distToPath(arrowPath(d, e), p) <= tol) return e.id;
     } else if (e.t === "pen") {
@@ -277,7 +296,7 @@ export function fitView(r: Rect | null, vw: number, vh: number, pad = 64, maxK =
 
 const set = (d: Doc, f: (e: El) => El): Doc => ({ ...d, els: d.els.map(f) });
 
-export const add = (d: Doc, el: El): Doc => (d.els.length >= MAX_ELS ? d : { ...d, els: [...d.els, el] });
+export const add = (d: Doc, el: El): Doc => ({ ...d, els: [...d.els, el] });
 
 export function update<T extends El>(d: Doc, id: string, patch: Partial<T>): Doc {
   return set(d, (e) => (e.id === id ? ({ ...e, ...patch } as El) : e));
@@ -332,7 +351,7 @@ export function duplicate(d: Doc, ids: Iterable<string>, newId: () => string, of
     } else if (e.t === "pen") copies.push({ ...e, id, pts: e.pts.map((n) => n + offset) });
     else copies.push({ ...e, id, x: e.x + offset, y: e.y + offset });
   }
-  return { doc: { ...d, els: [...d.els, ...copies].slice(0, MAX_ELS) }, ids: copies.map((c) => c.id) };
+  return { doc: { ...d, els: [...d.els, ...copies]}, ids: copies.map((c) => c.id) };
 }
 
 export function reorder(d: Doc, ids: Iterable<string>, to: "front" | "back"): Doc {
@@ -340,6 +359,86 @@ export function reorder(d: Doc, ids: Iterable<string>, to: "front" | "back"): Do
   const a = d.els.filter((e) => pick.has(e.id));
   const rest = d.els.filter((e) => !pick.has(e.id));
   return { ...d, els: to === "front" ? [...rest, ...a] : [...a, ...rest] };
+}
+
+// ── groups, lock, style, align
+
+/** The ids plus everything grouped with any of them. */
+export function withGroups(d: Doc, ids: Iterable<string>): string[] {
+  const want = new Set(ids);
+  const groups = new Set(d.els.filter((e) => want.has(e.id) && e.group).map((e) => e.group));
+  return d.els.filter((e) => want.has(e.id) || (e.group && groups.has(e.group))).map((e) => e.id);
+}
+
+/** Apply the same property changes to several elements (those the property makes sense for). */
+export function restyle(d: Doc, ids: Iterable<string>, patch: Record<string, unknown>): Doc {
+  const pick = new Set(ids);
+  return set(d, (e) => {
+    if (!pick.has(e.id)) return e;
+    const next: Record<string, unknown> = { ...e };
+    for (const [k, v] of Object.entries(patch)) {
+      const ok =
+        k === "locked" || k === "color" ? e.t !== "sticky" && e.t !== "image" || k === "locked"
+        : k === "fill" || k === "shape" || k === "style" ? e.t === "box"
+        : k === "weight" ? e.t === "box" || e.t === "pen" || e.t === "arrow"
+        : k === "dashed" || k === "head" || k === "straight" ? e.t === "arrow"
+        : k === "size" || k === "bold" ? e.t === "text"
+        : false;
+      if (!ok) continue;
+      if (v === undefined || v === false && (k === "locked" || k === "straight")) delete next[k];
+      else next[k] = v;
+    }
+    return next as unknown as El;
+  });
+}
+
+export function group(d: Doc, ids: Iterable<string>, gid: string): Doc {
+  const pick = new Set(ids);
+  return pick.size < 2 ? d : set(d, (e) => (pick.has(e.id) ? { ...e, group: gid } : e));
+}
+export function ungroup(d: Doc, ids: Iterable<string>): Doc {
+  const pick = new Set(withGroups(d, ids));
+  return set(d, (e) => {
+    if (!pick.has(e.id) || !e.group) return e;
+    const { group: _g, ...rest } = e;
+    return rest as El;
+  });
+}
+
+export type Align = "left" | "center" | "right" | "top" | "middle" | "bottom";
+/** Line elements up along an edge or centre of their combined box. Arrows stay glued; free ones move too. */
+export function align(d: Doc, ids: Iterable<string>, how: Align, measure?: Measure): Doc {
+  const pick = [...ids];
+  const all = contentBounds(d, pick, measure);
+  if (!all || pick.length < 2) return d;
+  let out = d;
+  for (const id of pick) {
+    const e = byId(d, id);
+    if (!e || e.t === "arrow") continue;
+    const r = boundsOf(d, e, measure);
+    const dx = how === "left" ? all.x - r.x : how === "right" ? all.x + all.w - r.x - r.w : how === "center" ? all.x + all.w / 2 - r.x - r.w / 2 : 0;
+    const dy = how === "top" ? all.y - r.y : how === "bottom" ? all.y + all.h - r.y - r.h : how === "middle" ? all.y + all.h / 2 - r.y - r.h / 2 : 0;
+    if (dx || dy) out = move(out, [id], Math.round(dx), Math.round(dy));
+  }
+  return out;
+}
+
+/** Even gaps between elements along an axis (three or more). */
+export function distribute(d: Doc, ids: Iterable<string>, axis: "x" | "y", measure?: Measure): Doc {
+  const els = [...ids].map((id) => byId(d, id)).filter((e): e is El => !!e && e.t !== "arrow");
+  if (els.length < 3) return d;
+  const rs = els.map((e) => ({ e, r: boundsOf(d, e, measure) })).sort((a, b) => (axis === "x" ? a.r.x - b.r.x : a.r.y - b.r.y));
+  const size = (r: Rect) => (axis === "x" ? r.w : r.h);
+  const start = axis === "x" ? rs[0].r.x : rs[0].r.y;
+  const end = axis === "x" ? rs.at(-1)!.r.x + rs.at(-1)!.r.w : rs.at(-1)!.r.y + rs.at(-1)!.r.h;
+  const gap = (end - start - rs.reduce((n, { r }) => n + size(r), 0)) / (rs.length - 1);
+  let at = start, out = d;
+  for (const { e, r } of rs) {
+    const delta = Math.round(at - (axis === "x" ? r.x : r.y));
+    if (delta) out = move(out, [e.id], axis === "x" ? delta : 0, axis === "y" ? delta : 0);
+    at += size(r) + gap;
+  }
+  return out;
 }
 
 // ── words, for search and the status bar
@@ -359,7 +458,8 @@ export function textOf(d: Doc): string {
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** A standalone SVG of the drawing (black on white, whatever the theme). */
-export function toSvg(d: Doc, pad = 24): string {
+/** `images` turns an image record id into its data URL. */
+export function toSvg(d: Doc, pad = 24, images: (blob: string) => string | undefined = () => undefined): string {
   const b = contentBounds(d) ?? { x: 0, y: 0, w: 100, h: 60 };
   const X = b.x - pad, Y = b.y - pad, W = b.w + pad * 2, H = b.h + pad * 2;
   const f = 'font-family="system-ui, sans-serif"';
@@ -369,33 +469,46 @@ export function toSvg(d: Doc, pad = 24): string {
   for (const e of d.els) {
     if (e.t === "box") {
       const dark = e.style === "dark";
-      parts.push(`<rect x="${e.x + 3}" y="${e.y + 3}" width="${e.w}" height="${e.h}" fill="${e.style === "dashed" ? "none" : "#000"}"/>`);
-      parts.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="${dark ? "#000" : "#fff"}" stroke="#000" stroke-width="1.5"${e.style === "dashed" ? ' stroke-dasharray="5 4"' : ""}/>`);
-      parts.push(lines(e.title, e.x + 16, e.y + 6, 16, `font-weight="600" fill="${dark ? "#fff" : "#000"}"`));
-      if (e.sub) parts.push(lines(e.sub, e.x + 16, e.y + 30, 12, `fill="${dark ? "#ddd" : "#666"}"`));
+      const ink = e.color ?? "#000";
+      const fill = e.fill ?? (dark ? ink : "#fff");
+      const sw = (e.weight ?? 2) * 0.75;
+      const dash = e.style === "dashed" ? ' stroke-dasharray="5 4"' : "";
+      const shape = (dx: number, f: string, st: string) =>
+        e.shape === "ellipse" ? `<ellipse cx="${e.x + e.w / 2 + dx}" cy="${e.y + e.h / 2 + dx}" rx="${e.w / 2}" ry="${e.h / 2}" fill="${f}" ${st}/>`
+        : e.shape === "diamond" ? `<polygon points="${e.x + e.w / 2 + dx},${e.y + dx} ${e.x + e.w + dx},${e.y + e.h / 2 + dx} ${e.x + e.w / 2 + dx},${e.y + e.h + dx} ${e.x + dx},${e.y + e.h / 2 + dx}" fill="${f}" ${st}/>`
+        : `<rect x="${e.x + dx}" y="${e.y + dx}" width="${e.w}" height="${e.h}" fill="${f}" ${st}/>`;
+      if (e.style !== "dashed") parts.push(shape(3, ink, ""));
+      parts.push(shape(0, fill, `stroke="${ink}" stroke-width="${sw}"${dash}`));
+      const cx = e.shape ? e.x + e.w / 2 : e.x + 16, anchorAttr = e.shape ? ' text-anchor="middle"' : "";
+      const ty = e.shape ? e.y + e.h / 2 - (e.sub ? 14 : 8) : e.y + 6;
+      const textInk = e.fill ? "#1e1e1e" : dark ? "#fff" : "#000";
+      parts.push(lines(e.title, cx, ty, 16, `font-weight="600" fill="${textInk}"${anchorAttr}`));
+      if (e.sub) parts.push(lines(e.sub, cx, ty + 24, 12, `fill="${e.fill ? "#444" : dark ? "#ddd" : "#666"}"${anchorAttr}`));
     } else if (e.t === "sticky") {
       parts.push(`<rect x="${e.x + 3}" y="${e.y + 3}" width="${e.w}" height="${e.h}" fill="#000"/><rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="#fff" stroke="#000" stroke-width="1.5"/>`);
       parts.push(lines(e.text, e.x + 14, e.y + 6, 15, 'fill="#000"'));
     } else if (e.t === "text") {
-      parts.push(lines(e.text, e.x, e.y - 2, TEXT_SIZES[e.size - 1], `fill="#000"${e.bold ? ' font-weight="700"' : ""}`));
+      parts.push(lines(e.text, e.x, e.y - 2, TEXT_SIZES[e.size - 1], `fill="${e.color ?? "#000"}"${e.bold ? ' font-weight="700"' : ""}`));
     } else if (e.t === "pen") {
       const p = e.pts.reduce<string[]>((o, n, i) => (i % 2 ? o : (o.push(`${n},${e.pts[i + 1]}`), o)), []);
-      parts.push(`<polyline points="${p.join(" ")}" fill="none" stroke="#000" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`);
+      parts.push(`<polyline points="${p.join(" ")}" fill="none" stroke="${e.color ?? "#000"}" stroke-width="${(e.weight ?? 2) * 1.25}" stroke-linejoin="round" stroke-linecap="round"/>`);
     } else if (e.t === "arrow") {
       const pts = arrowPath(d, e);
-      parts.push(`<polyline points="${pts.map((p) => `${p.x},${p.y}`).join(" ")}" fill="none" stroke="#000" stroke-width="2"${e.dashed ? ' stroke-dasharray="6 5"' : ""}/>`);
+      parts.push(`<polyline points="${pts.map((p) => `${p.x},${p.y}`).join(" ")}" fill="none" stroke="${e.color ?? "#000"}" stroke-width="${e.weight ?? 2}"${e.dashed ? ' stroke-dasharray="6 5"' : ""}/>`);
       if (e.head && pts.length > 1) {
         const p = pts[pts.length - 1], q = pts[pts.length - 2];
         const a = Math.atan2(p.y - q.y, p.x - q.x);
         const tip = (da: number) => `${p.x - 10 * Math.cos(a + da)},${p.y - 10 * Math.sin(a + da)}`;
-        parts.push(`<polygon points="${p.x},${p.y} ${tip(0.45)} ${tip(-0.45)}" fill="#000"/>`);
+        parts.push(`<polygon points="${p.x},${p.y} ${tip(0.45)} ${tip(-0.45)}" fill="${e.color ?? "#000"}"/>`);
       }
       if (e.label) {
         const m = labelPoint(pts);
         parts.push(`<text x="${m.x}" y="${m.y + 4}" font-size="12" text-anchor="middle" font-family="ui-monospace, monospace" paint-order="stroke" stroke="#fff" stroke-width="8">${esc(e.label)}</text>`);
       }
     } else if (e.t === "image") {
-      parts.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" href="${esc(e.src)}"/>`);
+      const src = images(e.blob);
+      if (src && src.startsWith("data:image/")) parts.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" href="${esc(src)}"/>`);
+      else parts.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="none" stroke="#000" stroke-dasharray="4 4"/>`);
     }
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${X} ${Y} ${W} ${H}" width="${W}" height="${H}"><rect x="${X}" y="${Y}" width="${W}" height="${H}" fill="#fff"/>${parts.join("")}</svg>`;

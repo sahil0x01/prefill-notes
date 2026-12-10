@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { useContextMenu } from "../ContextMenu";
 import { Icon, type IconName } from "../icons";
 import * as D from "../notes/draw";
-import type { Arrow, Box, Doc, El, Label, Pt, Rect, View } from "../notes/draw";
-import type { Entry, Page } from "../notes/types";
+import type { Arrow, Box, Doc, El, Label, Pt, Rect, Shape, View } from "../notes/draw";
+import { download, fileName } from "../notes/text";
+import type { Entry, Page, Picture } from "../notes/types";
 
-type Tool = "select" | "hand" | "box" | "arrow" | "pen" | "text" | "sticky" | "image";
+type Tool = "select" | "hand" | "rect" | "diamond" | "ellipse" | "arrow" | "line" | "pen" | "text" | "sticky" | "image" | "eraser";
 type Corner = "nw" | "ne" | "sw" | "se";
 type Drag =
   | { kind: "pan"; sx: number; sy: number; view: View }
@@ -13,24 +14,30 @@ type Drag =
   | { kind: "marquee"; start: Pt; keep: string[] }
   | { kind: "resize"; base: Doc; id: string; corner: Corner; rect: Rect }
   | { kind: "end"; base: Doc; id: string; which: "a" | "b" }
-  | { kind: "make"; tool: "box" | "sticky"; start: Pt }
-  | { kind: "arrow"; start: D.End }
-  | { kind: "pen"; pts: Pt[] };
+  | { kind: "make"; tool: "rect" | "diamond" | "ellipse" | "sticky"; start: Pt }
+  | { kind: "arrow"; start: D.End; head: boolean }
+  | { kind: "pen"; pts: Pt[] }
+  | { kind: "erase"; hit: Set<string> };
 
 const TOOLS: { tool: Tool; icon: IconName; key: string; label: string }[] = [
   { tool: "select", icon: "cursor", key: "V", label: "Select" },
   { tool: "hand", icon: "hand", key: "H", label: "Pan" },
-  { tool: "box", icon: "box", key: "R", label: "Box" },
+  { tool: "rect", icon: "rect", key: "R", label: "Rectangle" },
+  { tool: "diamond", icon: "diamond", key: "D", label: "Diamond" },
+  { tool: "ellipse", icon: "ellipse", key: "O", label: "Ellipse" },
   { tool: "arrow", icon: "arrow", key: "A", label: "Arrow" },
+  { tool: "line", icon: "line", key: "L", label: "Line" },
   { tool: "pen", icon: "pen", key: "P", label: "Pen" },
   { tool: "text", icon: "type", key: "T", label: "Text" },
   { tool: "sticky", icon: "sticky", key: "S", label: "Sticky note" },
   { tool: "image", icon: "image", key: "I", label: "Image" },
+  { tool: "eraser", icon: "eraser", key: "E", label: "Eraser" },
 ];
 const KEY_TOOL = Object.fromEntries(TOOLS.map((t) => [`Key${t.key}`, t.tool])) as Record<string, Tool>;
 const HISTORY = 100;
 const INK = "var(--color-ink)";
 const PAPER = "var(--color-paper)";
+const CLIP_KEY = "prefill-notes-clip";
 
 let ctx2d: CanvasRenderingContext2D | null | undefined;
 /** Real text widths for hit testing, from an offscreen canvas. */
@@ -42,28 +49,84 @@ const measure: D.Measure = (text, size, bold) => {
   return { w: Math.max(...lines.map((l) => ctx2d!.measureText(l).width), 1), h: lines.length * size * 1.35 };
 };
 
-async function readImage(file: File): Promise<string | null> {
+/** A picked image as a data URL: scaled down only when it is huge, never capped by a storage rule. */
+async function readImage(file: File): Promise<{ url: string; w: number; h: number } | null> {
   if (!file.type.startsWith("image/") || file.type === "image/svg+xml") return null;
   const bmp = await createImageBitmap(file).catch(() => null);
   if (!bmp) return null;
-  const k = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
+  const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(bmp.width * k));
   c.height = Math.max(1, Math.round(bmp.height * k));
   c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
-  let url = c.toDataURL("image/webp", 0.85);
-  if (!url.startsWith("data:image/webp")) url = c.toDataURL("image/jpeg", 0.8);
-  return url.length <= D.MAX_BYTES / 2 ? url : c.toDataURL("image/jpeg", 0.6);
+  let url = c.toDataURL("image/webp", 0.92);
+  if (!url.startsWith("data:image/webp")) url = c.toDataURL("image/jpeg", 0.88);
+  return { url, w: c.width, h: c.height };
+}
+
+/** The drawing as a PNG, drawn from its SVG at 2x. */
+async function toPng(svg: string): Promise<Blob | null> {
+  const img = new Image();
+  await new Promise<void>((ok, bad) => Object.assign(img, { onload: () => ok(), onerror: bad, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` }));
+  const c = document.createElement("canvas");
+  c.width = img.naturalWidth * 2;
+  c.height = img.naturalHeight * 2;
+  const g = c.getContext("2d")!;
+  g.scale(2, 2);
+  g.drawImage(img, 0, 0);
+  return new Promise((ok) => c.toBlob(ok, "image/png"));
 }
 
 const newId = () => crypto.randomUUID();
 const sizeCss = (r: Rect): CSSProperties => ({ left: r.x, top: r.y, width: r.w, height: r.h });
+const normRect = (a: Pt, b: Pt): Rect => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
 
-function normRect(a: Pt, b: Pt): Rect {
-  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+function Btn({ on, label, onClick, children, disabled, small }: { on?: boolean; label: string; onClick: () => void; children: ReactNode; disabled?: boolean; small?: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={on}
+      title={label}
+      disabled={disabled}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={onClick}
+      className={`grid shrink-0 place-items-center ${small ? "size-7" : "size-8"} ${on ? "bg-ink text-paper" : "text-ink hover:bg-hair/60"} disabled:opacity-30 disabled:hover:bg-transparent`}
+    >
+      {children}
+    </button>
+  );
 }
 
-export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void }) {
+function Swatch({ color, on, label, onClick, tint }: { color?: string; on: boolean; label: string; onClick: () => void; tint?: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={on}
+      title={label}
+      onClick={onClick}
+      className={`grid size-6 place-items-center ${on ? "outline-ink outline outline-1 outline-offset-1" : "hover:outline hover:outline-1 hover:outline-offset-1 hover:outline-hair"}`}
+    >
+      <span
+        className="block size-4"
+        style={{
+          background: color ?? (tint ? "transparent" : INK),
+          border: color ? "1px solid rgba(0,0,0,0.35)" : tint ? `1px dashed ${INK}` : `1px solid ${INK}`,
+        }}
+      />
+    </button>
+  );
+}
+
+type Props = {
+  page: Entry<Page>;
+  onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void;
+  images: Map<string, Entry<Picture>>;
+  saveImage: (dataUrl: string) => string;
+};
+
+export function Canvas({ page, onChange, images, saveImage }: Props) {
   const { body } = page.data;
   const root = useRef<HTMLDivElement>(null);
   const files = useRef<HTMLInputElement>(null);
@@ -73,14 +136,18 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
   const [doc, setDoc] = useState<Doc>(() => D.parse(body));
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const [tool, setTool] = useState<Tool>("select");
+  const [keepTool, setKeepTool] = useState(false);
   const [sel, setSel] = useState<string[]>([]);
   const [draft, setDraft] = useState<El | null>(null);
   const [marquee, setMarquee] = useState<Rect | null>(null);
+  const [erasing, setErasing] = useState<Set<string>>(new Set());
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
   const [notice, setNotice] = useState("");
   const [hist, setHist] = useState({ undo: 0, redo: 0 });
   const [space, setSpace] = useState(false);
   const [ready, setReady] = useState(false);
+  const [snapOn, setSnapOn] = useState(true);
+  const [defaults, setDefaults] = useState<{ color?: string; fill?: string; weight?: D.Weight }>({});
 
   const undo = useRef<Doc[]>([]);
   const redo = useRef<Doc[]>([]);
@@ -90,7 +157,9 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
   docRef.current = doc;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  const pointer = useRef<Pt>({ x: 0, y: 0 });
+  const pointer = useRef<Pt | null>(null);
+
+  const snap = (n: number) => (snapOn ? D.snap(n) : Math.round(n));
 
   // A change that came from another device replaces the drawing.
   useEffect(() => {
@@ -134,22 +203,21 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
 
   // ── changing the drawing
 
+  function emit(next: Doc) {
+    const text = D.serialize(next);
+    emitted.current = text;
+    onChangeRef.current({ body: text });
+  }
+
   /** Replace the drawing and record it for undo. `prev` is what to undo back to. */
   function commit(next: Doc, prev: Doc = docRef.current) {
     if (next === prev) return;
-    if (D.sizeOf(next) > D.MAX_BYTES) {
-      setNotice("This drawing is full: remove an image or some strokes to add more.");
-      setDoc(prev);
-      return;
-    }
     setNotice("");
     undo.current = [...undo.current.slice(-(HISTORY - 1)), prev];
     redo.current = [];
     setHist({ undo: undo.current.length, redo: 0 });
     setDoc(next);
-    const text = D.serialize(next);
-    emitted.current = text;
-    onChangeRef.current({ body: text });
+    emit(next);
   }
 
   function travel(from: React.MutableRefObject<Doc[]>, to: React.MutableRefObject<Doc[]>) {
@@ -157,9 +225,7 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
     if (!target) return;
     to.current.push(docRef.current);
     setDoc(target);
-    const text = D.serialize(target);
-    emitted.current = text;
-    onChangeRef.current({ body: text });
+    emit(target);
     setSel((s) => s.filter((id) => target.els.some((e) => e.id === id)));
     setHist({ undo: undo.current.length, redo: redo.current.length });
   }
@@ -168,6 +234,7 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
 
   const selected = doc.els.filter((e) => sel.includes(e.id));
   const only = selected.length === 1 ? selected[0] : null;
+  const pick = (ids: string[]) => setSel(D.withGroups(docRef.current, ids));
 
   function deleteSel() {
     if (!sel.length) return;
@@ -181,13 +248,43 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
     setSel(ids);
   }
   const reorderSel = (to: "front" | "back") => sel.length && commit(D.reorder(doc, sel, to));
-  const restyle = (patch: Partial<Box> & Partial<Arrow> & Partial<Label>) => {
-    let next = doc;
-    for (const e of selected) {
-      const ok = (patch.style && e.t === "box") || ((patch.dashed !== undefined || patch.head !== undefined) && e.t === "arrow") || ((patch.size || patch.bold !== undefined) && e.t === "text");
-      if (ok) next = D.update(next, e.id, patch as Partial<El>);
-    }
-    commit(next);
+
+  function copySel(cut = false) {
+    if (!sel.length) return;
+    sessionStorage.setItem(CLIP_KEY, JSON.stringify(doc.els.filter((e) => sel.includes(e.id))));
+    if (cut) deleteSel();
+  }
+  function pasteClip(): boolean {
+    let els: El[] = [];
+    try {
+      els = D.parse(`{"els":${sessionStorage.getItem(CLIP_KEY) ?? "[]"}}`).els;
+    } catch {}
+    if (!els.length) return false;
+    const temp: Doc = { v: 1, els };
+    const { doc: dup, ids } = D.duplicate(temp, els.map((e) => e.id), newId, 0);
+    const fresh = dup.els.filter((e) => ids.includes(e.id));
+    // land them at the pointer when it is over the board, else a little off from where they were
+    const at = pointer.current;
+    const b = D.contentBounds({ v: 1, els: fresh }, undefined, measure)!;
+    const delta = at ? { x: snap(at.x - b.x), y: snap(at.y - b.y) } : { x: 16, y: 16 };
+    const moved = D.move({ v: 1, els: fresh }, ids, delta.x, delta.y);
+    commit({ ...doc, els: [...doc.els, ...moved.els] });
+    setSel(ids);
+    setTool("select");
+    return true;
+  }
+
+  /** Style what is selected, and remember colour, fill and width for what is drawn next. */
+  function style(patch: Record<string, unknown>) {
+    const { color, fill, weight } = patch as typeof defaults;
+    if ("color" in patch || "fill" in patch || "weight" in patch) setDefaults((d) => ({ ...d, ...("color" in patch ? { color } : {}), ...("fill" in patch ? { fill } : {}), ...("weight" in patch ? { weight } : {}) }));
+    if (sel.length) commit(D.restyle(doc, sel, patch));
+  }
+  const groupSel = () => sel.length > 1 && commit(D.group(doc, sel, newId()));
+  const ungroupSel = () => commit(D.ungroup(doc, sel));
+  const lockSel = (locked: boolean) => {
+    commit(D.restyle(doc, sel, { locked }));
+    if (locked) setSel([]);
   };
 
   function startEdit(id: string) {
@@ -206,15 +303,14 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
     if (!cur) return;
     const e = D.byId(doc, cur.id);
     if (!e) return;
-    if (!save) {
-      if (e.t === "text" && !e.text) commit(D.remove(doc, [e.id]), doc);
+    const t = cur.text;
+    if (e.t === "text" && (!save || !t.trim())) {
+      if (e.text || save) commit(D.remove(doc, [e.id]));
+      setSel([]);
       return;
     }
-    const t = cur.text;
-    if (e.t === "text" && !t.trim()) {
-      commit(D.remove(doc, [e.id]));
-      setSel([]);
-    } else if (e.t === "box") {
+    if (!save) return;
+    if (e.t === "box") {
       const [title, ...rest] = t.split("\n");
       commit(D.update<Box>(doc, e.id, { title, sub: rest.join("\n") }));
     } else if (e.t === "sticky" || e.t === "text") commit(D.update(doc, e.id, { text: t } as Partial<El>));
@@ -226,12 +322,11 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
     const ids: string[] = [];
     let n = 0;
     for (const f of Array.from(list)) {
-      const src = await readImage(f);
-      if (!src) continue;
-      const img = await new Promise<HTMLImageElement>((ok) => Object.assign(new Image(), { onload() { ok(this as unknown as HTMLImageElement); }, src }));
-      const k = Math.min(1, 360 / Math.max(img.width, img.height));
+      const img = await readImage(f);
+      if (!img) continue;
+      const k = Math.min(1, 360 / Math.max(img.w, img.h));
       const c = at ?? centre();
-      const el: El = { t: "image", id: newId(), x: D.snap(c.x - (img.width * k) / 2 + n * 16), y: D.snap(c.y - (img.height * k) / 2 + n * 16), w: Math.round(img.width * k), h: Math.round(img.height * k), src };
+      const el: El = { t: "image", id: newId(), blob: saveImage(img.url), x: snap(c.x - (img.w * k) / 2 + n * 16), y: snap(c.y - (img.h * k) / 2 + n * 16), w: Math.round(img.w * k), h: Math.round(img.h * k) };
       next = D.add(next, el);
       ids.push(el.id);
       n++;
@@ -241,6 +336,19 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
       setSel(ids);
       setTool("select");
     } else if (list.length) setNotice("Only PNG, JPEG, WebP and GIF images can be added.");
+  }
+
+  const imageUrl = (blob: string) => images.get(blob)?.data.data;
+  async function exportAs(kind: "png" | "svg") {
+    const base = fileName(page.data.title || "drawing");
+    const svg = D.toSvg(doc, 24, imageUrl);
+    if (kind === "svg") return download(`${base}.svg`, svg, "image/svg+xml");
+    const blob = await toPng(svg).catch(() => null);
+    if (!blob) return setNotice("Couldn't make a PNG of this drawing.");
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement("a"), { href: url, download: `${base}.png` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   // ── view helpers
@@ -260,12 +368,14 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
   };
   const fit = (ids?: string[]) => {
     const r = rectOfView();
-    setView(D.fitView(D.contentBounds(doc, ids, measure), r.width, r.height, 80, ids ? 2 : 1));
+    setView(D.fitView(D.contentBounds(doc, ids?.length ? ids : undefined, measure), r.width, r.height, 80, ids?.length ? 2 : 1));
   };
+  const done = () => !keepTool && setTool("select");
 
   // ── pointer
 
   const grab = 7 / view.k;
+  const look = (e: { color?: string; weight?: D.Weight }) => ({ ...(defaults.color ? { color: defaults.color } : {}), ...(defaults.weight && defaults.weight !== 2 ? { weight: defaults.weight } : {}), ...e });
 
   function onPointerDown(e: RPointerEvent<HTMLDivElement>) {
     if (edit) {
@@ -294,31 +404,36 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
       }
       const id = D.hit(doc, p, grab, measure);
       if (id) {
-        const ids = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]) : sel.includes(id) ? sel : [id];
+        const grp = D.withGroups(doc, [id]);
+        const ids = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => !grp.includes(s)) : [...new Set([...sel, ...grp])]) : sel.includes(id) ? sel : grp;
         setSel(ids);
-        if (ids.includes(id)) {
-          const lead = D.contentBounds(doc, ids, measure)!;
-          drag.current = { kind: "move", base: doc, ids, start: p, lead, moved: false };
-        }
+        if (ids.includes(id)) drag.current = { kind: "move", base: doc, ids, start: p, lead: D.contentBounds(doc, ids, measure)!, moved: false };
       } else {
         if (!e.shiftKey) setSel([]);
         drag.current = { kind: "marquee", start: p, keep: e.shiftKey ? sel : [] };
       }
       return;
     }
-    if (tool === "box" || tool === "sticky") drag.current = { kind: "make", tool, start: { x: D.snap(p.x), y: D.snap(p.y) } };
-    else if (tool === "arrow") {
+    if (tool === "eraser") {
+      const hit = new Set<string>();
+      const id = D.hit(doc, p, grab, measure);
+      if (id) hit.add(id);
+      drag.current = { kind: "erase", hit };
+      setErasing(new Set(hit));
+      setSel([]);
+    } else if (tool === "rect" || tool === "diamond" || tool === "ellipse" || tool === "sticky") drag.current = { kind: "make", tool, start: { x: snap(p.x), y: snap(p.y) } };
+    else if (tool === "arrow" || tool === "line") {
       const g = D.glue(doc, p, 14 / view.k);
-      const a: D.End = g ? { x: p.x, y: p.y, ...g } : { x: D.snap(p.x), y: D.snap(p.y) };
-      drag.current = { kind: "arrow", start: a };
-      setDraft({ t: "arrow", id: "draft", a, b: a, label: "", dashed: false, head: true });
+      const a: D.End = g ? { x: p.x, y: p.y, ...g } : { x: snap(p.x), y: snap(p.y) };
+      drag.current = { kind: "arrow", start: a, head: tool === "arrow" };
+      setDraft({ t: "arrow", id: "draft", a, b: a, label: "", dashed: false, head: tool === "arrow", ...look({}) });
     } else if (tool === "pen") {
       drag.current = { kind: "pen", pts: [p] };
-      setDraft({ t: "pen", id: "draft", pts: [p.x, p.y, p.x, p.y] });
+      setDraft({ t: "pen", id: "draft", pts: [p.x, p.y, p.x, p.y], ...look({}) });
     } else if (tool === "text") {
-      const el: Label = { t: "text", id: newId(), x: D.snap(p.x), y: D.snap(p.y), text: "", size: 2, bold: false };
+      const el: Label = { t: "text", id: newId(), x: snap(p.x), y: snap(p.y), text: "", size: 2, bold: false, ...(defaults.color ? { color: defaults.color } : {}) };
       commit(D.add(doc, el));
-      setTool("select");
+      done();
       setSel([el.id]);
       setEdit({ id: el.id, text: "" });
       e.preventDefault();
@@ -338,15 +453,15 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
         let dx = p.x - d.start.x, dy = p.y - d.start.y;
         if (!d.moved && Math.hypot(dx, dy) * view.k < 3) return;
         d.moved = true;
-        dx = D.snap(d.lead.x + dx) - d.lead.x;
-        dy = D.snap(d.lead.y + dy) - d.lead.y;
+        dx = snap(d.lead.x + dx) - d.lead.x;
+        dy = snap(d.lead.y + dy) - d.lead.y;
         setDoc(D.move(d.base, d.ids, dx, dy));
         break;
       }
       case "marquee": {
         const r = normRect(d.start, p);
         setMarquee(r);
-        setSel([...new Set([...d.keep, ...D.within(doc, r, measure)])]);
+        pick([...new Set([...d.keep, ...D.within(doc, r, measure)])]);
         break;
       }
       case "resize": {
@@ -354,7 +469,7 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
         const el = D.byId(d.base, d.id)!;
         const left = corner.includes("w"), top = corner.includes("n");
         const fx = left ? r.x + r.w : r.x, fy = top ? r.y + r.h : r.y; // the corner that stays put
-        let w = Math.max(D.GRID * 3, D.snap(Math.abs(p.x - fx))), h = Math.max(D.GRID * 3, D.snap(Math.abs(p.y - fy)));
+        let w = Math.max(D.GRID * 3, snap(Math.abs(p.x - fx))), h = Math.max(D.GRID * 3, snap(Math.abs(p.y - fy)));
         if (el.t === "image") h = Math.max(16, Math.round((w * r.h) / r.w));
         const x = p.x < fx ? fx - w : fx, y = p.y < fy ? fy - h : fy;
         setDoc(D.update(d.base, d.id, { x, y, w, h } as Partial<El>));
@@ -362,26 +477,32 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
       }
       case "end": {
         const g = D.glue(d.base, p, 14 / view.k, d.id);
-        setDoc(D.setEnd(d.base, d.id, d.which, g ? { x: p.x, y: p.y, ...g } : { x: D.snap(p.x), y: D.snap(p.y) }));
+        setDoc(D.setEnd(d.base, d.id, d.which, g ? { x: p.x, y: p.y, ...g } : { x: snap(p.x), y: snap(p.y) }));
         break;
       }
       case "make": {
-        const r = normRect(d.start, { x: D.snap(p.x), y: D.snap(p.y) });
+        const r = normRect(d.start, { x: snap(p.x), y: snap(p.y) });
         if (r.w < 8 && r.h < 8) return;
-        setDraft(d.tool === "box"
-          ? { t: "box", id: "draft", ...r, title: "", sub: "", style: "plain" }
-          : { t: "sticky", id: "draft", ...r, text: "" });
+        setDraft(d.tool === "sticky" ? { t: "sticky", id: "draft", ...r, text: "" } : { t: "box", id: "draft", ...r, title: "", sub: "", style: "plain", shape: d.tool === "rect" ? undefined : (d.tool as Shape), ...look({}) });
         break;
       }
       case "arrow": {
         const g = D.glue(doc, p, 14 / view.k);
-        const b: D.End = g ? { x: p.x, y: p.y, ...g } : { x: D.snap(p.x), y: D.snap(p.y) };
-        setDraft({ t: "arrow", id: "draft", a: d.start, b, label: "", dashed: false, head: true });
+        const b: D.End = g ? { x: p.x, y: p.y, ...g } : { x: snap(p.x), y: snap(p.y) };
+        setDraft({ t: "arrow", id: "draft", a: d.start, b, label: "", dashed: false, head: d.head, ...look({}) });
         break;
       }
       case "pen": {
         d.pts.push(p);
-        setDraft({ t: "pen", id: "draft", pts: d.pts.flatMap((q) => [q.x, q.y]) });
+        setDraft({ t: "pen", id: "draft", pts: d.pts.flatMap((q) => [q.x, q.y]), ...look({}) });
+        break;
+      }
+      case "erase": {
+        const id = D.hit(doc, p, grab * 1.5, measure);
+        if (id && !d.hit.has(id)) {
+          d.hit.add(id);
+          setErasing(new Set(d.hit));
+        }
         break;
       }
     }
@@ -402,16 +523,22 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
       case "marquee":
         setMarquee(null);
         break;
+      case "erase":
+        setErasing(new Set());
+        if (d.hit.size) commit(D.remove(doc, d.hit));
+        break;
       case "make": {
-        const r = normRect(d.start, { x: D.snap(p.x), y: D.snap(p.y) });
+        const r = normRect(d.start, { x: snap(p.x), y: snap(p.y) });
         const click = r.w < 8 && r.h < 8;
-        const size = d.tool === "box" ? { w: 160, h: 72 } : { w: 240, h: 112 };
-        const el: El = d.tool === "box"
-          ? { t: "box", id: newId(), x: d.start.x, y: d.start.y, ...(click ? size : { w: Math.max(r.w, 48), h: Math.max(r.h, 32) }), ...(click ? {} : { x: r.x, y: r.y }), title: "", sub: "", style: "plain" }
-          : { t: "sticky", id: newId(), x: d.start.x, y: d.start.y, ...(click ? size : { w: Math.max(r.w, 96), h: Math.max(r.h, 64) }), ...(click ? {} : { x: r.x, y: r.y }), text: "" };
+        const size = d.tool === "sticky" ? { w: 240, h: 112 } : { w: 160, h: 72 };
+        const min = d.tool === "sticky" ? { w: 96, h: 64 } : { w: 48, h: 32 };
+        const geo = click ? { x: d.start.x, y: d.start.y, ...size } : { x: r.x, y: r.y, w: Math.max(r.w, min.w), h: Math.max(r.h, min.h) };
+        const el: El = d.tool === "sticky"
+          ? { t: "sticky", id: newId(), ...geo, text: "" }
+          : { t: "box", id: newId(), ...geo, title: "", sub: "", style: "plain", ...(d.tool === "rect" ? {} : { shape: d.tool }), ...look({}), ...(defaults.fill ? { fill: defaults.fill } : {}) };
         setDraft(null);
         commit(D.add(doc, el));
-        setTool("select");
+        done();
         setSel([el.id]);
         setEdit({ id: el.id, text: "" });
         break;
@@ -422,10 +549,10 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
         if (!cur) break;
         const a = D.endPoint(doc, cur.a), b = D.endPoint(doc, cur.b);
         if (Math.hypot(a.x - b.x, a.y - b.y) < 12) break;
-        const el: Arrow = { ...cur, id: newId() };
+        const el: Arrow = { ...cur, id: newId(), ...(!cur.head ? { straight: true } : {}) };
         commit(D.add(doc, el));
         setSel([el.id]);
-        setTool("select");
+        done();
         break;
       }
       case "pen": {
@@ -433,7 +560,7 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
         const pts = D.simplify(d.pts, 1.2 / view.k);
         if (pts.length < 2 && Math.hypot(d.pts[0].x - p.x, d.pts[0].y - p.y) < 1) pts.push({ x: pts[0].x + 0.1, y: pts[0].y });
         if (pts.length < 2) break;
-        const el: El = { t: "pen", id: newId(), pts: pts.flatMap((q) => [Math.round(q.x * 10) / 10, Math.round(q.y * 10) / 10]) };
+        const el: El = { t: "pen", id: newId(), pts: pts.flatMap((q) => [Math.round(q.x * 10) / 10, Math.round(q.y * 10) / 10]), ...look({}) };
         commit(D.add(doc, el));
         break; // stays on the pen, so a drawing can be made in strokes
       }
@@ -445,31 +572,47 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
     const p = toCanvas(e);
     const id = D.hit(doc, p, grab, measure);
     if (id) return startEdit(id);
-    const el: Label = { t: "text", id: newId(), x: D.snap(p.x), y: D.snap(p.y), text: "", size: 2, bold: false };
+    const el: Label = { t: "text", id: newId(), x: snap(p.x), y: snap(p.y), text: "", size: 2, bold: false, ...(defaults.color ? { color: defaults.color } : {}) };
     commit(D.add(doc, el));
     setSel([el.id]);
     setEdit({ id: el.id, text: "" });
   }
 
+  const selectAll = () => pick(doc.els.filter((x) => !x.locked).map((x) => x.id));
+
   function onContextMenu(e: React.MouseEvent) {
     const p = toCanvas(e);
     const id = D.hit(doc, p, grab, measure);
-    if (id && !sel.includes(id)) setSel([id]);
-    const has = id || sel.length > 0;
-    cm.show(e, has
-      ? [
-          { label: "Edit text", icon: "edit", disabled: !id || D.byId(doc, id)?.t === "pen" || D.byId(doc, id)?.t === "image", onSelect: () => id && startEdit(id) },
-          { label: "Duplicate", icon: "copy", hint: "⌘D", onSelect: duplicateSel },
-          { label: "Bring to front", onSelect: () => reorderSel("front") },
-          { label: "Send to back", onSelect: () => reorderSel("back") },
-          "sep",
-          { label: "Delete", icon: "trash", hint: "Del", onSelect: deleteSel },
-        ]
-      : [
-          { label: "Fit drawing", icon: "fit", hint: "⇧1", onSelect: () => fit() },
-          { label: "Add image…", icon: "image", onSelect: () => files.current?.click() },
-          { label: "Select all", hint: "⌘A", onSelect: () => setSel(doc.els.map((x) => x.id)) },
-        ]);
+    if (id && !sel.includes(id)) pick([id]);
+    const els = id ? D.withGroups(doc, sel.includes(id) ? sel : [id]).map((i) => D.byId(doc, i)!) : selected;
+    const hasLocked = doc.els.some((x) => x.locked);
+    const editable = id && ["box", "sticky", "text", "arrow"].includes(D.byId(doc, id)?.t ?? "");
+    cm.show(
+      e,
+      id || sel.length
+        ? [
+            { label: "Edit text", icon: "edit", disabled: !editable, onSelect: () => id && startEdit(id) },
+            { label: "Copy", icon: "copy", hint: "⌘C", onSelect: () => copySel() },
+            { label: "Cut", hint: "⌘X", onSelect: () => copySel(true) },
+            { label: "Duplicate", hint: "⌘D", onSelect: duplicateSel },
+            "sep",
+            { label: "Bring to front", icon: "front", hint: "]", onSelect: () => reorderSel("front") },
+            { label: "Send to back", icon: "back", hint: "[", onSelect: () => reorderSel("back") },
+            "sep",
+            { label: els.length > 1 ? "Group" : "Group (select more first)", icon: "group", hint: "⌘G", disabled: els.length < 2, onSelect: groupSel },
+            { label: "Ungroup", hint: "⇧⌘G", disabled: !els.some((x) => x.group), onSelect: ungroupSel },
+            { label: "Lock", icon: "lock", hint: "⇧⌘L", onSelect: () => lockSel(true) },
+            "sep",
+            { label: "Delete", icon: "trash", hint: "Del", onSelect: deleteSel },
+          ]
+        : [
+            { label: "Paste", hint: "⌘V", disabled: !sessionStorage.getItem(CLIP_KEY), onSelect: () => (pointer.current = p, pasteClip()) },
+            { label: "Select all", hint: "⌘A", onSelect: selectAll },
+            { label: "Fit drawing", icon: "fit", hint: "⇧1", onSelect: () => fit() },
+            { label: "Add image…", icon: "image", onSelect: () => files.current?.click() },
+            { label: "Unlock everything", icon: "lock", disabled: !hasLocked, onSelect: () => commit(D.restyle(doc, doc.els.map((x) => x.id), { locked: false })) },
+          ],
+    );
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
@@ -490,7 +633,17 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
       duplicateSel();
     } else if (mod && e.code === "KeyA") {
       e.preventDefault();
-      setSel(doc.els.map((x) => x.id));
+      selectAll();
+    } else if (mod && e.code === "KeyC") copySel();
+    else if (mod && e.code === "KeyX") {
+      e.preventDefault();
+      copySel(true);
+    } else if (mod && e.code === "KeyG") {
+      e.preventDefault();
+      e.shiftKey ? ungroupSel() : groupSel();
+    } else if (mod && e.shiftKey && e.code === "KeyL") {
+      e.preventDefault();
+      lockSel(true);
     } else if (mod && e.code === "Digit0") {
       e.preventDefault();
       fit();
@@ -503,6 +656,8 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
     } else if (mod || e.altKey) return;
     else if (e.shiftKey && e.code === "Digit1") fit();
     else if (e.shiftKey && e.code === "Digit2") fit(sel);
+    else if (e.code === "KeyQ") setKeepTool((k) => !k);
+    else if (e.code === "KeyG" && !e.shiftKey) setSnapOn((s) => !s);
     else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       deleteSel();
@@ -526,10 +681,11 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
   }
 
   function onPaste(e: React.ClipboardEvent) {
+    if ((e.target as HTMLElement).tagName === "TEXTAREA" || (e.target as HTMLElement).tagName === "INPUT") return;
     const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
-    if (!imgs.length || (e.target as HTMLElement).tagName === "TEXTAREA") return;
     e.preventDefault();
-    void addImages(imgs, pointer.current.x || pointer.current.y ? pointer.current : undefined);
+    if (imgs.length) void addImages(imgs, pointer.current ?? undefined);
+    else pasteClip();
   }
 
   // ── drawing
@@ -540,10 +696,10 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
   const cursor = tool === "hand" || space ? "grab" : tool === "select" ? "default" : tool === "image" ? "copy" : "crosshair";
   const handle = 9 / view.k;
   const line = (pts: Pt[]) => pts.map((p) => `${p.x},${p.y}`).join(" ");
+  const ghost = (id: string) => (id === "draft" ? 0.55 : erasing.has(id) ? 0.2 : 1);
 
-  function renderText(e: El) {
-    const editing = edit?.id === e.id;
-    const field = (cls: string, style?: CSSProperties) => (
+  function field(e: El, cls: string, css?: CSSProperties) {
+    return (
       <textarea
         autoFocus
         aria-label="Text"
@@ -562,79 +718,107 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
           ev.stopPropagation();
         }}
         className={`pointer-events-auto block w-full resize-none overflow-hidden bg-transparent outline-none ${cls}`}
-        style={style}
+        style={css}
       />
     );
+  }
+
+  function renderEl(e: El) {
+    const editing = edit?.id === e.id;
     if (e.t === "box") {
       const dark = e.style === "dark";
-      const lines = e.sub ? `${e.title}\n${e.sub}` : e.title;
+      const ink = e.color ?? INK;
+      const bg = e.fill ?? (dark ? ink : PAPER);
+      const text = e.fill ? "#1e1e1e" : dark ? PAPER : INK;
+      const sw = (e.weight ?? 2) * 0.75;
+      const shaped = e.shape === "ellipse" || e.shape === "diamond";
+      const dash = e.style === "dashed" ? "dashed" : "solid";
+      const shadow = e.style === "dashed" ? "none" : `3px 3px 0 ${ink}`;
+      const first = e.title;
       return (
         <div
           key={e.id}
-          className="absolute overflow-hidden px-4 py-2.5"
+          className={`absolute ${shaped ? "flex items-center justify-center px-[14%] text-center" : "overflow-hidden px-4 py-2.5"}`}
           style={{
             ...sizeCss(e),
-            background: dark ? INK : PAPER,
-            color: dark ? PAPER : INK,
-            border: `1.5px ${e.style === "dashed" ? "dashed" : "solid"} ${INK}`,
-            boxShadow: e.style === "dashed" ? "none" : `3px 3px 0 ${INK}`,
-            opacity: e.id === "draft" ? 0.5 : 1,
+            color: text,
+            opacity: ghost(e.id),
+            ...(e.shape === "diamond"
+              ? {}
+              : { background: bg, border: `${sw}px ${dash} ${ink}`, boxShadow: shadow, borderRadius: e.shape === "ellipse" ? "50%" : 0 }),
           }}
         >
-          {editing ? (
-            field("text-[16px] leading-[1.35] font-semibold")
-          ) : (
-            <>
-              <div className="text-[16px] leading-[1.35] font-semibold break-words whitespace-pre-wrap">{lines.split("\n")[0]}</div>
-              {e.sub && <div className="mt-0.5 font-mono text-[12px] leading-[1.4] break-words whitespace-pre-wrap opacity-70">{e.sub}</div>}
-            </>
+          {e.shape === "diamond" && (
+            <svg className="absolute inset-0 overflow-visible" width={e.w} height={e.h} aria-hidden>
+              {e.style !== "dashed" && <polygon points={`${e.w / 2 + 3},3 ${e.w + 3},${e.h / 2 + 3} ${e.w / 2 + 3},${e.h + 3} 3,${e.h / 2 + 3}`} fill={ink} />}
+              <polygon points={`${e.w / 2},0 ${e.w},${e.h / 2} ${e.w / 2},${e.h} 0,${e.h / 2}`} fill={bg} stroke={ink} strokeWidth={sw} strokeDasharray={dash === "dashed" ? "5 4" : undefined} />
+            </svg>
           )}
+          <div className={`relative ${shaped ? "w-full" : ""}`}>
+            {editing ? (
+              field(e, `text-[16px] leading-[1.35] font-semibold ${shaped ? "text-center" : ""}`)
+            ) : (
+              <>
+                <div className="text-[16px] leading-[1.35] font-semibold break-words whitespace-pre-wrap">{first}</div>
+                {e.sub && <div className="mt-0.5 font-mono text-[12px] leading-[1.4] break-words whitespace-pre-wrap opacity-70">{e.sub}</div>}
+              </>
+            )}
+          </div>
         </div>
       );
     }
     if (e.t === "sticky") {
       return (
-        <div key={e.id} className="absolute overflow-hidden" style={{ ...sizeCss(e), background: PAPER, border: `1.5px solid ${INK}`, boxShadow: `3px 3px 0 ${INK}`, opacity: e.id === "draft" ? 0.5 : 1 }}>
+        <div key={e.id} className="absolute overflow-hidden" style={{ ...sizeCss(e), background: PAPER, border: `1.5px solid ${INK}`, boxShadow: `3px 3px 0 ${INK}`, opacity: ghost(e.id) }}>
           <div className="dither-25 h-2.5 border-b" style={{ borderColor: INK }} />
           <div className="px-3.5 py-3">
-            {editing ? field("text-[15px] leading-[1.5] font-medium") : <div className="text-[15px] leading-[1.5] font-medium break-words whitespace-pre-wrap">{e.text}</div>}
+            {editing ? field(e, "text-[15px] leading-[1.5] font-medium") : <div className="text-[15px] leading-[1.5] font-medium break-words whitespace-pre-wrap">{e.text}</div>}
           </div>
         </div>
       );
     }
     if (e.t === "text") {
       const size = D.TEXT_SIZES[e.size - 1];
-      const css: CSSProperties = { fontSize: size, lineHeight: 1.35, fontWeight: e.bold ? 700 : 400 };
+      const css: CSSProperties = { fontSize: size, lineHeight: 1.35, fontWeight: e.bold ? 700 : 400, color: e.color ?? INK };
       return (
-        <div key={e.id} className="absolute whitespace-pre" style={{ left: e.x, top: e.y, minWidth: 8, ...css }}>
-          {editing ? field("whitespace-pre", { ...css, width: Math.max(80, measure(edit!.text, size, e.bold).w + 24) }) : e.text}
+        <div key={e.id} className="absolute whitespace-pre" style={{ left: e.x, top: e.y, minWidth: 8, opacity: ghost(e.id), ...css }}>
+          {editing ? field(e, "whitespace-pre", { ...css, width: Math.max(80, measure(edit!.text, size, e.bold).w + 24) }) : e.text}
         </div>
       );
     }
-    if (e.t === "image") return <img key={e.id} src={e.src} alt="" draggable={false} className="absolute" style={{ ...sizeCss(e), imageRendering: "auto", border: `1px solid ${INK}` }} />;
+    if (e.t === "image") {
+      const src = imageUrl(e.blob);
+      return src ? (
+        <img key={e.id} src={src} alt="" draggable={false} className="absolute" style={{ ...sizeCss(e), border: `1px solid ${INK}`, opacity: ghost(e.id) }} />
+      ) : (
+        <div key={e.id} className="absolute grid place-items-center font-mono text-[11px] text-muted" style={{ ...sizeCss(e), border: `1px dashed ${INK}` }}>
+          loading image…
+        </div>
+      );
+    }
     return null;
   }
 
   const arrows = all.filter((e): e is Arrow => e.t === "arrow");
-
   const selBounds = selected.map((e) => ({ e, r: bounds(e) }));
   const group = selected.length > 1 ? D.contentBounds(doc, sel, measure) : null;
   const resizable = only && D.rectOf(only) ? D.rectOf(only)! : null;
-  const showStyles = !edit && selected.some((e) => e.t === "box" || e.t === "arrow" || e.t === "text");
 
-  const Btn = ({ on, label, onClick, children, disabled }: { on?: boolean; label: string; onClick: () => void; children: React.ReactNode; disabled?: boolean }) => (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={on}
-      title={label}
-      disabled={disabled}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={onClick}
-      className={`grid size-8 place-items-center ${on ? "bg-ink text-paper" : "text-ink hover:bg-hair/60"} disabled:opacity-30 disabled:hover:bg-transparent`}
-    >
-      {children}
-    </button>
+  // The properties panel: for what is selected, or for what the active tool will draw.
+  const drawing = ["rect", "diamond", "ellipse", "arrow", "line", "pen", "text"].includes(tool);
+  const subject = selected.length ? selected : null;
+  const kinds = new Set(subject ? subject.map((e) => e.t) : tool === "rect" || tool === "diamond" || tool === "ellipse" ? ["box"] : drawing ? [tool === "line" ? "arrow" : tool] : []);
+  const showPanel = !edit && (subject !== null || drawing);
+  const first = subject?.[0] as (El & Record<string, unknown>) | undefined;
+  const cur = (k: "color" | "fill" | "weight") => (first ? (first[k] as string | number | undefined) : defaults[k]);
+  const colored = kinds.has("box") || kinds.has("arrow") || kinds.has("pen") || kinds.has("text");
+  const weighted = kinds.has("box") || kinds.has("arrow") || kinds.has("pen");
+
+  const row = (label: string, children: ReactNode) => (
+    <div>
+      <div className="mb-1 font-mono text-[10.5px] tracking-wide text-muted uppercase">{label}</div>
+      <div className="flex flex-wrap items-center gap-0.5">{children}</div>
+    </div>
   );
 
   return (
@@ -662,7 +846,7 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
       className="relative h-full min-h-[60dvh] touch-none overflow-hidden bg-side outline-none select-none"
       style={{
         cursor,
-        backgroundImage: "radial-gradient(var(--color-hair) 1px, transparent 1.4px)",
+        backgroundImage: snapOn ? "radial-gradient(var(--color-hair) 1px, transparent 1.4px)" : undefined,
         backgroundSize: `${16 * view.k}px ${16 * view.k}px`,
         backgroundPosition: `${view.x}px ${view.y}px`,
       }}
@@ -673,26 +857,26 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
             if (e.t === "pen") {
               const pts: Pt[] = [];
               for (let i = 0; i + 1 < e.pts.length; i += 2) pts.push({ x: e.pts[i], y: e.pts[i + 1] });
-              return <polyline key={e.id} points={line(pts)} fill="none" stroke={INK} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />;
+              return <polyline key={e.id} points={line(pts)} opacity={ghost(e.id)} fill="none" stroke={e.color ?? INK} strokeWidth={(e.weight ?? 2) * 1.25} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />;
             }
             if (e.t !== "arrow") return null;
             const pts = D.arrowPath(draft?.id === e.id ? D.emptyDoc() : doc, e);
             const a = pts[pts.length - 1], q = pts[pts.length - 2] ?? a;
             const ang = Math.atan2(a.y - q.y, a.x - q.x);
-            const s = 11;
+            const s = 8 + (e.weight ?? 2) * 1.5;
             const tip = (da: number) => `${a.x - s * Math.cos(ang + da)},${a.y - s * Math.sin(ang + da)}`;
-            const on = sel.includes(e.id);
+            const color = e.color ?? INK;
             return (
-              <g key={e.id} opacity={e.id === "draft" ? 0.6 : 1}>
-                {on && <polyline points={line(pts)} fill="none" stroke={INK} strokeOpacity={0.18} strokeWidth={9} vectorEffect="non-scaling-stroke" />}
-                <polyline points={line(pts)} fill="none" stroke={INK} strokeWidth={2} strokeDasharray={e.dashed ? "7 5" : undefined} vectorEffect="non-scaling-stroke" />
-                {e.head && pts.length > 1 && <polygon points={`${a.x},${a.y} ${tip(0.45)} ${tip(-0.45)}`} fill={INK} />}
+              <g key={e.id} opacity={ghost(e.id)}>
+                {sel.includes(e.id) && <polyline points={line(pts)} fill="none" stroke={color} strokeOpacity={0.18} strokeWidth={9} vectorEffect="non-scaling-stroke" />}
+                <polyline points={line(pts)} fill="none" stroke={color} strokeWidth={e.weight ?? 2} strokeDasharray={e.dashed ? "7 5" : undefined} vectorEffect="non-scaling-stroke" />
+                {e.head && pts.length > 1 && <polygon points={`${a.x},${a.y} ${tip(0.45)} ${tip(-0.45)}`} fill={color} />}
               </g>
             );
           })}
         </svg>
 
-        {all.map(renderText)}
+        {all.map(renderEl)}
 
         {arrows.map((a) => {
           const pts = D.arrowPath(a.id === "draft" ? D.emptyDoc() : doc, a);
@@ -731,7 +915,7 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
             return <div key={`s${e.id}`} className="absolute" style={{ left: r.x - pad, top: r.y - pad, width: r.w + pad * 2, height: r.h + pad * 2, outline: `${1 / view.k}px dashed ${INK}` }} />;
           })}
         {group && <div className="absolute" style={{ ...sizeCss({ x: group.x - 8 / view.k, y: group.y - 8 / view.k, w: group.w + 16 / view.k, h: group.h + 16 / view.k }), outline: `${1 / view.k}px solid ${INK}` }} />}
-        {resizable && !edit &&
+        {resizable && !edit && !only?.locked &&
           (["nw", "ne", "sw", "se"] as Corner[]).map((c) => (
             <div
               key={c}
@@ -763,48 +947,21 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
         {marquee && <div className="absolute" style={{ ...sizeCss(marquee), border: `${1 / view.k}px dashed ${INK}`, background: "color-mix(in srgb, var(--color-ink) 6%, transparent)" }} />}
       </div>
 
-      {/* toolbar */}
-      <div className="absolute top-3 left-1/2 flex -translate-x-1/2 items-center border border-ink bg-paper p-0.5" style={{ boxShadow: `3px 3px 0 ${INK}` }} role="toolbar" aria-label="Drawing tools">
-        {TOOLS.map((t) => (
-          <Btn key={t.tool} on={tool === t.tool} label={`${t.label} (${t.key})`} onClick={() => (setTool(t.tool), t.tool === "image" && files.current?.click())}>
-            <Icon name={t.icon} />
-          </Btn>
+      {/* tools */}
+      <div className="absolute top-3 left-1/2 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center overflow-x-auto border border-ink bg-paper p-0.5" style={{ boxShadow: `3px 3px 0 ${INK}` }} role="toolbar" aria-label="Drawing tools" onPointerDown={(e) => e.stopPropagation()}>
+        {TOOLS.map((t, i) => (
+          <span key={t.tool} className="flex">
+            {(i === 2 || i === 8) && <span aria-hidden className="mx-0.5 my-1.5 w-px bg-hair" />}
+            <Btn on={tool === t.tool} label={`${t.label} (${t.key})`} onClick={() => (setTool(t.tool), t.tool === "image" && files.current?.click())}>
+              <Icon name={t.icon} />
+            </Btn>
+          </span>
         ))}
+        <span aria-hidden className="mx-0.5 my-1.5 w-px bg-hair" />
+        <Btn on={keepTool} label="Keep the tool after drawing (Q)" onClick={() => setKeepTool((k) => !k)}>
+          <Icon name="lock" />
+        </Btn>
       </div>
-
-      {/* options for what's selected */}
-      {showStyles && (
-        <div className="absolute top-[58px] left-1/2 flex -translate-x-1/2 items-center gap-0.5 border border-ink bg-paper p-0.5" role="toolbar" aria-label="Style">
-          {selected.some((e) => e.t === "box") &&
-            (["plain", "dark", "dashed"] as const).map((s) => (
-              <Btn key={s} label={`${s[0].toUpperCase()}${s.slice(1)} box`} on={selected.every((e) => e.t !== "box" || e.style === s)} onClick={() => restyle({ style: s })}>
-                <span className="block size-4" style={{ border: `1.5px ${s === "dashed" ? "dashed" : "solid"} currentColor`, background: s === "dark" ? "currentColor" : "transparent" }} />
-              </Btn>
-            ))}
-          {selected.some((e) => e.t === "arrow") && (
-            <>
-              <Btn label="Dashed line" on={selected.some((e) => e.t === "arrow" && e.dashed)} onClick={() => restyle({ dashed: !selected.some((e) => e.t === "arrow" && e.dashed) })}>
-                <span className="block h-0 w-4 border-t-2 border-dashed border-current" />
-              </Btn>
-              <Btn label="Arrowhead" on={selected.some((e) => e.t === "arrow" && e.head)} onClick={() => restyle({ head: !selected.some((e) => e.t === "arrow" && e.head) })}>
-                <Icon name="arrow" />
-              </Btn>
-            </>
-          )}
-          {selected.some((e) => e.t === "text") && (
-            <>
-              {([1, 2, 3] as const).map((s) => (
-                <Btn key={s} label={["Small", "Medium", "Large"][s - 1] + " text"} on={selected.every((e) => e.t !== "text" || e.size === s)} onClick={() => restyle({ size: s })}>
-                  <span className="font-semibold" style={{ fontSize: 10 + s * 3 }}>A</span>
-                </Btn>
-              ))}
-              <Btn label="Bold" on={selected.some((e) => e.t === "text" && e.bold)} onClick={() => restyle({ bold: !selected.some((e) => e.t === "text" && e.bold) })}>
-                <Icon name="bold" />
-              </Btn>
-            </>
-          )}
-        </div>
-      )}
 
       {/* title */}
       <input
@@ -814,14 +971,148 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
         onPointerDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.key === "Enter" && root.current?.focus()}
         placeholder="Untitled drawing"
-        className="absolute top-3 left-3 w-[min(240px,calc(50%-130px))] truncate bg-transparent px-1 text-[15px] font-semibold tracking-[-0.01em] outline-none placeholder:text-muted/60 focus:bg-paper"
+        className="absolute top-[58px] left-3 w-[min(220px,calc(100%-1.5rem))] truncate bg-transparent px-1 text-[15px] font-semibold tracking-[-0.01em] outline-none placeholder:text-muted/60 focus:bg-paper"
       />
+
+      {/* properties */}
+      {showPanel && (
+        <div className="absolute top-[92px] left-3 max-h-[calc(100%-170px)] w-[184px] space-y-3 overflow-y-auto border border-ink bg-paper p-2.5" style={{ boxShadow: `3px 3px 0 ${INK}` }} role="group" aria-label="Properties" onPointerDown={(e) => e.stopPropagation()}>
+          {colored &&
+            row(
+              "Stroke",
+              <>
+                <Swatch label="Default ink" on={!cur("color")} onClick={() => style({ color: undefined })} />
+                {D.PALETTE.map((c) => (
+                  <Swatch key={c} color={c} label={c} on={cur("color") === c} onClick={() => style({ color: c })} />
+                ))}
+              </>,
+            )}
+          {kinds.has("box") &&
+            row(
+              "Fill",
+              <>
+                <Swatch tint label="No fill" on={!cur("fill")} onClick={() => style({ fill: undefined })} />
+                {D.TINTS.map((c) => (
+                  <Swatch key={c} color={c} label={`Fill ${c}`} on={cur("fill") === c} onClick={() => style({ fill: c })} />
+                ))}
+              </>,
+            )}
+          {weighted &&
+            row(
+              "Width",
+              <>
+                {([1, 2, 4] as const).map((w) => (
+                  <Btn key={w} small label={["Thin", "Medium", "Bold"][[1, 2, 4].indexOf(w)]} on={(cur("weight") ?? 2) === w} onClick={() => style({ weight: w === 2 ? undefined : w })}>
+                    <span className="block w-4 bg-current" style={{ height: w }} />
+                  </Btn>
+                ))}
+              </>,
+            )}
+          {kinds.has("box") && subject &&
+            row(
+              "Shape",
+              <>
+                {(["rect", "ellipse", "diamond"] as const).map((s) => (
+                  <Btn key={s} small label={s === "rect" ? "Rectangle" : s[0].toUpperCase() + s.slice(1)} on={subject.every((e) => e.t !== "box" || (e.shape ?? "rect") === s)} onClick={() => style({ shape: s === "rect" ? undefined : s })}>
+                    <Icon name={s} />
+                  </Btn>
+                ))}
+              </>,
+            )}
+          {kinds.has("box") && subject &&
+            row(
+              "Style",
+              (["plain", "dark", "dashed"] as const).map((s) => (
+                <Btn key={s} small label={`${s[0].toUpperCase()}${s.slice(1)} box`} on={subject.every((e) => e.t !== "box" || e.style === s)} onClick={() => style({ style: s })}>
+                  <span className="block size-4" style={{ border: `1.5px ${s === "dashed" ? "dashed" : "solid"} currentColor`, background: s === "dark" ? "currentColor" : "transparent" }} />
+                </Btn>
+              )),
+            )}
+          {kinds.has("arrow") && subject &&
+            row(
+              "Line",
+              <>
+                <Btn small label="Dashed" on={subject.some((e) => e.t === "arrow" && e.dashed)} onClick={() => style({ dashed: !subject.some((e) => e.t === "arrow" && e.dashed) })}>
+                  <span className="block h-0 w-4 border-t-2 border-dashed border-current" />
+                </Btn>
+                <Btn small label="Arrowhead" on={subject.some((e) => e.t === "arrow" && e.head)} onClick={() => style({ head: !subject.some((e) => e.t === "arrow" && e.head) })}>
+                  <Icon name="arrow" />
+                </Btn>
+                <Btn small label="Right-angle route" on={subject.every((e) => e.t !== "arrow" || !e.straight)} onClick={() => style({ straight: false })}>
+                  <Icon name="elbow" />
+                </Btn>
+                <Btn small label="Straight" on={subject.every((e) => e.t !== "arrow" || !!e.straight)} onClick={() => style({ straight: true })}>
+                  <Icon name="line" />
+                </Btn>
+              </>,
+            )}
+          {kinds.has("text") && subject &&
+            row(
+              "Text",
+              <>
+                {([1, 2, 3] as const).map((s) => (
+                  <Btn key={s} small label={`${["Small", "Medium", "Large"][s - 1]} text`} on={subject.every((e) => e.t !== "text" || e.size === s)} onClick={() => style({ size: s })}>
+                    <span className="font-semibold" style={{ fontSize: 9 + s * 3 }}>
+                      A
+                    </span>
+                  </Btn>
+                ))}
+                <Btn small label="Bold" on={subject.some((e) => e.t === "text" && e.bold)} onClick={() => style({ bold: !subject.some((e) => e.t === "text" && e.bold) })}>
+                  <Icon name="bold" />
+                </Btn>
+              </>,
+            )}
+          {subject && selected.length > 1 &&
+            row(
+              "Align",
+              <>
+                {(
+                  [["left", "align-l"], ["center", "align-c"], ["right", "align-r"], ["top", "align-t"], ["middle", "align-m"], ["bottom", "align-b"]] as [D.Align, IconName][]
+                ).map(([how, icon]) => (
+                  <Btn key={how} small label={`Align ${how}`} onClick={() => commit(D.align(doc, sel, how, measure))}>
+                    <Icon name={icon} />
+                  </Btn>
+                ))}
+                <Btn small label="Space out evenly across" disabled={selected.length < 3} onClick={() => commit(D.distribute(doc, sel, "x", measure))}>
+                  <Icon name="dist-h" />
+                </Btn>
+                <Btn small label="Space out evenly down" disabled={selected.length < 3} onClick={() => commit(D.distribute(doc, sel, "y", measure))}>
+                  <Icon name="dist-v" />
+                </Btn>
+              </>,
+            )}
+          {subject &&
+            row(
+              "Actions",
+              <>
+                <Btn small label="Bring to front (])" onClick={() => reorderSel("front")}>
+                  <Icon name="front" />
+                </Btn>
+                <Btn small label="Send to back ([)" onClick={() => reorderSel("back")}>
+                  <Icon name="back" />
+                </Btn>
+                <Btn small label="Duplicate (⌘D)" onClick={duplicateSel}>
+                  <Icon name="copy" />
+                </Btn>
+                <Btn small label={selected.some((e) => e.group) && selected.length > 1 && selected.every((e) => e.group === selected[0].group) ? "Ungroup (⇧⌘G)" : "Group (⌘G)"} disabled={selected.length < 2 && !selected.some((e) => e.group)} onClick={() => (selected.every((e) => e.group && e.group === selected[0].group) ? ungroupSel() : groupSel())}>
+                  <Icon name="group" />
+                </Btn>
+                <Btn small label="Lock in place (⇧⌘L)" onClick={() => lockSel(true)}>
+                  <Icon name="lock" />
+                </Btn>
+                <Btn small label="Delete (Del)" onClick={deleteSel}>
+                  <Icon name="trash" />
+                </Btn>
+              </>,
+            )}
+        </div>
+      )}
 
       {nothing && ready && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center text-center font-mono text-[12px] text-muted">
           <div className="space-y-1.5">
             <Icon name="canvas" size={3} className="mx-auto opacity-30" />
-            <p>R box · A arrow · P pen · T text · S sticky note</p>
+            <p>R box · O ellipse · D diamond · A arrow · P pen · T text</p>
             <p>Double-click anywhere to write, scroll to pan, pinch or ⌘-scroll to zoom</p>
           </div>
         </div>
@@ -833,28 +1124,47 @@ export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch
         </button>
       )}
 
-      {/* zoom and history */}
-      <div className="absolute bottom-3 left-3 flex items-center border border-ink bg-paper" onPointerDown={(e) => e.stopPropagation()}>
-        <Btn label="Zoom out (⌘-)" onClick={() => zoomBy(0.8)}>
-          <Icon name="minus" />
-        </Btn>
-        <button type="button" aria-label="Reset zoom to 100%" title="Reset zoom" onClick={() => setView((v) => D.zoomAt(v, 1, rectOfView().width / 2, rectOfView().height / 2))} className="h-8 min-w-12 px-2 font-mono text-[12px] hover:bg-hair/60">
-          {Math.round(view.k * 100)}%
-        </button>
-        <Btn label="Zoom in (⌘+)" onClick={() => zoomBy(1.25)}>
-          <Icon name="plus" />
-        </Btn>
-        <Btn label="Fit drawing (⇧1)" onClick={() => fit()}>
-          <Icon name="fit" />
-        </Btn>
-      </div>
-      <div className="absolute bottom-3 left-[200px] flex items-center border border-ink bg-paper" onPointerDown={(e) => e.stopPropagation()}>
-        <Btn label="Undo (⌘Z)" disabled={!hist.undo} onClick={doUndo}>
-          <Icon name="undo" />
-        </Btn>
-        <Btn label="Redo (⇧⌘Z)" disabled={!hist.redo} onClick={doRedo}>
-          <Icon name="redo" />
-        </Btn>
+      {/* zoom, history, grid, export */}
+      <div className="absolute bottom-3 left-3 flex items-center gap-2" onPointerDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center border border-ink bg-paper">
+          <Btn label="Zoom out (⌘-)" onClick={() => zoomBy(0.8)}>
+            <Icon name="minus" />
+          </Btn>
+          <button type="button" aria-label="Reset zoom to 100%" title="Reset zoom" onClick={() => setView((v) => D.zoomAt(v, 1, rectOfView().width / 2, rectOfView().height / 2))} className="h-8 min-w-12 px-2 font-mono text-[12px] hover:bg-hair/60">
+            {Math.round(view.k * 100)}%
+          </button>
+          <Btn label="Zoom in (⌘+)" onClick={() => zoomBy(1.25)}>
+            <Icon name="plus" />
+          </Btn>
+          <Btn label="Fit drawing (⇧1)" onClick={() => fit()}>
+            <Icon name="fit" />
+          </Btn>
+        </div>
+        <div className="flex items-center border border-ink bg-paper">
+          <Btn label="Undo (⌘Z)" disabled={!hist.undo} onClick={doUndo}>
+            <Icon name="undo" />
+          </Btn>
+          <Btn label="Redo (⇧⌘Z)" disabled={!hist.redo} onClick={doRedo}>
+            <Icon name="redo" />
+          </Btn>
+        </div>
+        <div className="flex items-center border border-ink bg-paper">
+          <Btn label="Snap to grid (G)" on={snapOn} onClick={() => setSnapOn((s) => !s)}>
+            <Icon name="grid" />
+          </Btn>
+          <Btn
+            label="Export"
+            onClick={() => {
+              const r = root.current!.getBoundingClientRect();
+              cm.at(r.left + 12, r.bottom - 120, [
+                { label: "Export as PNG", icon: "image", onSelect: () => void exportAs("png") },
+                { label: "Export as SVG", icon: "download", onSelect: () => void exportAs("svg") },
+              ]);
+            }}
+          >
+            <Icon name="download" />
+          </Btn>
+        </div>
       </div>
 
       <input

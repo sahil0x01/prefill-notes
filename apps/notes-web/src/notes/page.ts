@@ -10,7 +10,7 @@ export const searchText = (p: Page) => (isCanvas(p) ? textOf(parse(p.body)).repl
 export const wordsIn = (p: Page) => (isCanvas(p) ? wordCount(textOf(parse(p.body))) : wordCount(p.body));
 
 /** What exporting this page produces: markdown for text, an SVG for a drawing. */
-export function exportOf(p: Page): { ext: string; mime: string; text: string } {
-  if (isCanvas(p)) return { ext: "svg", mime: "image/svg+xml", text: toSvg(parse(p.body)) };
+export function exportOf(p: Page, image?: (blob: string) => string | undefined): { ext: string; mime: string; text: string } {
+  if (isCanvas(p)) return { ext: "svg", mime: "image/svg+xml", text: toSvg(parse(p.body), 24, image) };
   return { ext: "md", mime: "text/markdown", text: `# ${p.title || "Untitled"}\n\n${p.body}\n` };
 }

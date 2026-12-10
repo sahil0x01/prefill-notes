@@ -5,6 +5,7 @@ import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
 import { useEffect, useRef } from "react";
 import { SlashCommand } from "./slash";
+import { DrawingEmbed, DrawingsCtx, type DrawingsApi } from "./drawing";
 import type { Entry, Page } from "../notes/types";
 
 function setLink(e: TipTap) {
@@ -15,13 +16,17 @@ function setLink(e: TipTap) {
   else e.chain().focus().extendMarkRange("link").setLink({ href: url.trim() }).run();
 }
 
-export function Editor({ page, onChange }: { page: Entry<Page>; onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void }) {
+export type EditorDrawings = DrawingsApi & { create: () => string };
+
+export function Editor({ page, onChange, drawings }: { page: Entry<Page>; onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void; drawings: EditorDrawings }) {
   const title = useRef<HTMLInputElement>(null);
   const { body } = page.data;
   /** The markdown we last handed up, so we can tell our own edits from ones that arrive from elsewhere. */
   const emitted = useRef(body);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const drawingsRef = useRef(drawings);
+  drawingsRef.current = drawings;
 
   const editor = useEditor({
     extensions: [
@@ -32,7 +37,17 @@ export function Editor({ page, onChange }: { page: Entry<Page>; onChange: (patch
       TaskList,
       TaskItem.configure({ nested: true }),
       Placeholder.configure({ placeholder: "Write, or press / for commands" }),
-      SlashCommand,
+      DrawingEmbed,
+      SlashCommand.configure({
+        drawings: {
+          list: () =>
+            [...drawingsRef.current.pages.values()]
+              .filter((p) => p.data.kind === "canvas")
+              .sort((a, b) => b.data.updated - a.data.updated)
+              .map((p) => ({ id: p.id, title: p.data.title })),
+          create: () => drawingsRef.current.create(),
+        },
+      }),
       Markdown,
     ],
     content: body,
@@ -76,6 +91,7 @@ export function Editor({ page, onChange }: { page: Entry<Page>; onChange: (patch
   }, [editor]);
 
   return (
+    <DrawingsCtx.Provider value={drawings}>
     <article className="mx-auto max-w-[780px] px-6 pt-8 pb-16 sm:px-10 sm:pt-12">
       <input
         ref={title}
@@ -94,5 +110,6 @@ export function Editor({ page, onChange }: { page: Entry<Page>; onChange: (patch
 
       <EditorContent editor={editor} className="mt-5 min-h-[60dvh]" />
     </article>
+    </DrawingsCtx.Provider>
   );
 }

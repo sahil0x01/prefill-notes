@@ -315,3 +315,27 @@ html.resizing-horizontal, html.resizing-horizontal * { cursor: row-resize !impor
 
 /* thin, square scrollbars in the paper colours */
 * { scrollbar-width: thin; scrollbar-color: var(--color-hair) transparent; }
+
+/* A drawing embedded in a text page: the exported SVG's black and white follow the theme. */
+.drawing-embed svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 456px;
+}
+.drawing-embed svg [fill="#fff"] {
+  fill: var(--color-paper);
+}
+.drawing-embed svg [fill="#000"] {
+  fill: var(--color-ink);
+}
+.drawing-embed svg [stroke="#000"] {
+  stroke: var(--color-ink);
+}
+.drawing-embed svg [fill="#666"],
+.drawing-embed svg [fill="#ddd"] {
+  fill: var(--color-muted);
+}
+.drawing-embed svg [stroke="#fff"] {
+  stroke: var(--color-paper);
+}
