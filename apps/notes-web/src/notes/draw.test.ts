@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   add, align, anchor, arrowPath, contentBounds, duplicate, emptyDoc, fitView, glue, hit, move, nearestSide, parse, remove, reorder, route, serialize,
-  simplify, distribute, roundedPath, smoothPath, arrowHead, group, restyle, ungroup, withGroups, textOf, toSvg, update, within, zoomAt, type Arrow, type Box, type Doc,
+  simplify, distribute, roundedPath, smoothPath, arrowHead, wrap, group, restyle, ungroup, withGroups, textOf, toSvg, update, within, zoomAt, type Arrow, type Box, type Doc,
 } from "./draw.ts";
 
 const box = (id: string, x: number, y: number, w = 160, h = 72): Box => ({ t: "box", id, x, y, w, h, title: id, sub: "", style: "plain" });
@@ -171,4 +171,12 @@ test("paths: elbows are rounded, strokes are smooth, heads are open", () => {
   const head = arrowHead([{ x: 0, y: 0 }, { x: 100, y: 0 }]);
   assert.match(head, /^M[\d.-]+ [\d.-]+L100 0L[\d.-]+ [\d.-]+$/);
   assert.equal(arrowHead([{ x: 0, y: 0 }]), "");
+});
+
+test("export wraps sticky text and gives arrow labels a fill", () => {
+  assert.equal(wrap("one two three", 1000, 15), "one two three");
+  assert.match(wrap("alpha beta gamma delta", 100, 15), /\n/);
+  assert.equal(wrap("a\nb", 1000, 15), "a\nb");
+  const d = doc({ ...arrow("r", { x: 0, y: 0 }, { x: 50, y: 0 }), label: "yes" });
+  assert.match(toSvg(d), /fill="#000"[^>]*>yes</);
 });

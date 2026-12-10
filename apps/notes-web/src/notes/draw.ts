@@ -498,6 +498,26 @@ export function textOf(d: Doc): string {
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** Break text into lines no wider than `width`, the way the board wraps a note (words kept whole). */
+export function wrap(text: string, width: number, size: number, measure: Measure = estimate): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      const out: string[] = [];
+      let cur = "";
+      for (const word of line.split(" ")) {
+        const next = cur ? `${cur} ${word}` : word;
+        if (cur && measure(next, size, false).w > width) {
+          out.push(cur);
+          cur = word;
+        } else cur = next;
+      }
+      out.push(cur);
+      return out.join("\n");
+    })
+    .join("\n");
+}
+
 /** A standalone SVG of the drawing (black on white, whatever the theme). */
 /** `images` turns an image record id into its data URL. */
 export function toSvg(d: Doc, pad = 24, images: (blob: string) => string | undefined = () => undefined): string {
@@ -527,7 +547,7 @@ export function toSvg(d: Doc, pad = 24, images: (blob: string) => string | undef
       if (e.sub) parts.push(lines(e.sub, cx, ty + 24, 12, `fill="${e.fill ? "#444" : dark ? "#ddd" : "#666"}"${anchorAttr}`));
     } else if (e.t === "sticky") {
       parts.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="6" fill="#ffec99" stroke="#00000022" stroke-width="1"/>`);
-      parts.push(lines(e.text, e.x + 14, e.y + 6, 15, 'fill="#1e1e1e"'));
+      parts.push(lines(wrap(e.text, e.w - 28, 15), e.x + 14, e.y + 6, 15, 'fill="#1e1e1e"'));
     } else if (e.t === "text") {
       parts.push(lines(e.text, e.x, e.y - 2, TEXT_SIZES[e.size - 1], `fill="${e.color ?? "#000"}"${e.bold ? ' font-weight="700"' : ""}`));
     } else if (e.t === "pen") {
@@ -541,7 +561,7 @@ export function toSvg(d: Doc, pad = 24, images: (blob: string) => string | undef
       if (e.head && pts.length > 1) parts.push(`<path d="${arrowHead(pts, w)}" fill="none" stroke="${ink}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`);
       if (e.label) {
         const m = labelPoint(pts);
-        parts.push(`<text x="${m.x}" y="${m.y + 4}" font-size="12" text-anchor="middle" font-family="ui-monospace, monospace" paint-order="stroke" stroke="#fff" stroke-width="8">${esc(e.label)}</text>`);
+        parts.push(`<text x="${m.x}" y="${m.y + 4}" font-size="12" text-anchor="middle" font-family="ui-monospace, monospace" fill="#000" paint-order="stroke" stroke="#fff" stroke-width="8">${esc(e.label)}</text>`);
       }
     } else if (e.t === "image") {
       const src = images(e.blob);
