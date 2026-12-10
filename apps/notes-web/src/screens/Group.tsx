@@ -223,7 +223,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
       <div className="flex h-10 shrink-0 items-center border-b border-hair bg-side">
         {index === 0 && !ctx.sidebarOpen && (
           <span className="pl-2">
-            <BarButton icon="sidebar" label="Show the sidebar (Alt B)" onClick={ctx.onToggleSidebar} />
+            <BarButton icon="sidebar-off" label="Show the sidebar (Alt B)" onClick={ctx.onToggleSidebar} />
           </span>
         )}
         <div
