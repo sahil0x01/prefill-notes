@@ -1,18 +1,35 @@
-import { useEffect, useMemo, useReducer, type ReactNode } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Me } from "../api";
 import { useContextMenu } from "../ContextMenu";
+import { Sash } from "../Sash";
 import { Icon, type IconName } from "../icons";
 import { useNotes, type SaveState } from "../notes/store";
 import { download, fileName, wordCount } from "../notes/text";
 import { childFolders, childPages, pathOf } from "../notes/tree";
 import type { Entry, Page } from "../notes/types";
-import { activePage, initialWorkspace, reduce } from "../notes/workspace";
+import { activePage, focusedLeaf, initialWorkspace, parseWorkspace, reduce } from "../notes/workspace";
 import { THEMES, setTheme, useTheme } from "../theme";
 import { Dither, Loading } from "../ui";
 import { Sidebar } from "./Sidebar";
 import { Workspace } from "./Workspace";
 
 const MB = 1024 * 1024;
+
+const LAYOUT_KEY = "prefill-notes-layout"; // open tabs and splits: page ids only
+const SIDEBAR_KEY = "prefill-notes-sidebar";
+const SIDEBAR_MIN = 200;
+const SIDEBAR_MAX = 520;
+const SIDEBAR_DEFAULT = 272;
+const clampSidebar = (n: number) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(n)));
+
+function loadSidebar(): { width: number; open: boolean } {
+  try {
+    const v = JSON.parse(localStorage.getItem(SIDEBAR_KEY) ?? "null");
+    return { width: clampSidebar(Number(v?.width) || SIDEBAR_DEFAULT), open: v?.open !== false };
+  } catch {
+    return { width: SIDEBAR_DEFAULT, open: true };
+  }
+}
 
 function formatBytes(n: number): string {
   if (n >= 1024 * MB) return `${+(n / (1024 * MB)).toFixed(1)} GB`;
@@ -79,7 +96,32 @@ export function Shell({
   onUsage: (bytes: number) => void;
 }) {
   const notes = useNotes(onUsage);
-  const [ws, dispatch] = useReducer(reduce, undefined, () => initialWorkspace(crypto.randomUUID()));
+  const [ws, dispatch] = useReducer(reduce, undefined, () => {
+    try {
+      return parseWorkspace(localStorage.getItem(LAYOUT_KEY)) ?? initialWorkspace(crypto.randomUUID());
+    } catch {
+      return initialWorkspace(crypto.randomUUID());
+    }
+  });
+  const [sidebar, setSidebar] = useState(loadSidebar);
+  const [reveal, setReveal] = useState<{ id: string; n: number } | null>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const liveWidth = useRef(sidebar.width);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(ws));
+    } catch {
+      /* private mode: the layout just isn't kept */
+    }
+  }, [ws]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, JSON.stringify(sidebar));
+    } catch {
+      /* same */
+    }
+  }, [sidebar]);
   const theme = useTheme();
   const cm = useContextMenu();
   const { plan } = me;
@@ -98,6 +140,14 @@ export function Shell({
   const open = (id: string) => dispatch({ type: "open", page: id });
   const openSide = (id: string) => dispatch({ type: "openSide", page: id, id: crypto.randomUUID() });
   const newPage = () => open(notes.createPage(""));
+  const showInSidebar = (id: string) => {
+    setSidebar((s) => ({ ...s, open: true }));
+    setReveal({ id, n: Date.now() });
+  };
+  const logout = () => {
+    localStorage.removeItem(LAYOUT_KEY); // don't leave which pages were open behind on a shared computer
+    onLogout();
+  };
 
   const exportPage = (p: Entry<Page>) => download(`${fileName(p.data.title)}.md`, `# ${p.data.title || "Untitled"}\n\n${p.data.body}\n`);
 
@@ -121,21 +171,35 @@ export function Shell({
     await notes.remove([page.id]);
   }
 
-  // keyboard: Ctrl/⌘ \ splits to the right, Alt W closes the tab
+  // Keyboard. Alt combinations use the physical key (e.code), because on a Mac Alt+W types a symbol.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const g = ws.groups.find((x) => x.id === ws.focus);
-      if ((e.ctrlKey || e.metaKey) && e.key === "\\" && g?.active) {
+      const g = focusedLeaf(ws);
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && e.code === "Backslash") {
+        if (!g.active) return;
         e.preventDefault();
-        dispatch({ type: "split", group: g.id, dir: "row", id: crypto.randomUUID() });
-      } else if (e.altKey && e.key.toLowerCase() === "w" && g?.active) {
-        e.preventDefault();
-        dispatch({ type: "close", group: g.id, page: g.active });
+        dispatch({ type: "split", group: g.id, edge: e.shiftKey ? "bottom" : "right", id: crypto.randomUUID() });
+        return;
       }
+      if (!e.altKey || mod) return;
+      const digit = /^Digit([1-9])$/.exec(e.code);
+      const run = (fn: () => void) => {
+        e.preventDefault();
+        fn();
+      };
+      if (digit) run(() => dispatch({ type: "nth", n: Number(digit[1]) - 1 }));
+      else if (e.code === "KeyW" && g.active) run(() => dispatch({ type: "close", group: g.id, page: g.active! }));
+      else if (e.code === "KeyT" && e.shiftKey) run(() => dispatch({ type: "reopen" }));
+      else if (e.code === "KeyP" && g.active) run(() => dispatch({ type: "pin", group: g.id, page: g.active!, pinned: !g.pinned.includes(g.active!) }));
+      else if (e.code === "KeyN") run(newPage);
+      else if (e.code === "KeyB") run(() => setSidebar((s) => ({ ...s, open: !s.open })));
+      else if (e.code === "BracketLeft") run(() => dispatch({ type: "cycle", delta: -1 }));
+      else if (e.code === "BracketRight") run(() => dispatch({ type: "cycle", delta: 1 }));
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-  }, [ws]);
+  });
 
   if (notes.status === "loading") return <Loading label="Decrypting your notes" />;
   if (notes.status === "error") {
@@ -157,14 +221,38 @@ export function Shell({
 
   return (
     <div className="flex h-dvh flex-col">
-      <div className="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[272px_1fr] md:overflow-hidden">
-        <Sidebar notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} />
-        <main className="flex min-h-0 min-w-0 flex-col">
-          <Workspace ws={ws} dispatch={dispatch} pages={pagesById} folders={notes.notebooks} onEdit={(id, patch) => notes.editPage(id, patch)} onNewPage={newPage} />
+      <div
+        ref={body}
+        style={{ "--sb": `${sidebar.width}px` } as CSSProperties}
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden"
+      >
+        <div className={`relative flex flex-col md:w-[var(--sb)] md:shrink-0 ${sidebar.open ? "" : "hidden"}`}>
+          <Sidebar notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} reveal={reveal} />
+          <div className="absolute inset-y-0 right-0 z-30 hidden md:block">
+            <Sash
+              vertical
+              label="Resize sidebar"
+              value={((sidebar.width - SIDEBAR_MIN) / (SIDEBAR_MAX - SIDEBAR_MIN)) * 100}
+              onStart={() => (liveWidth.current = sidebar.width)}
+              onMove={(d) => {
+                liveWidth.current = clampSidebar(sidebar.width + d);
+                body.current?.style.setProperty("--sb", `${liveWidth.current}px`);
+              }}
+              onEnd={() => setSidebar((s) => ({ ...s, width: liveWidth.current }))}
+              onNudge={(d) => setSidebar((s) => ({ ...s, width: clampSidebar(s.width + d) }))}
+              onReset={() => setSidebar((s) => ({ ...s, width: SIDEBAR_DEFAULT }))}
+            />
+          </div>
+        </div>
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <Workspace
+            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onReveal: showInSidebar, onExport: exportPage }}
+          />
         </main>
       </div>
 
       <footer className="flex h-8 shrink-0 items-stretch overflow-hidden border-t border-hair bg-side font-mono text-[12px] whitespace-nowrap [&>*]:shrink-0 [&>.crumb]:shrink">
+        <Cell icon="sidebar" label={`${sidebar.open ? "Hide" : "Show"} the sidebar (Alt B)`} onClick={() => setSidebar((x) => ({ ...x, open: !x.open }))} />
         <span role="status" aria-live="polite" title={saveText} className="flex w-10 items-center justify-center bg-ink text-paper">
           {saving ? <Dither className="size-4 [--px:2px]" /> : <Icon name={notes.save.kind === "saved" ? "check" : "alert"} />}
           <span className="sr-only">{saveText}</span>
@@ -220,7 +308,7 @@ export function Shell({
           <span className="truncate">{me.user.email}</span>
         </Readout>
         <Cell icon="shield" label="Security" onClick={onOpenSecurity} />
-        <Cell icon="logout" label="Log out" onClick={onLogout} />
+        <Cell icon="logout" label="Log out" onClick={logout} />
       </footer>
       {cm.menu}
     </div>

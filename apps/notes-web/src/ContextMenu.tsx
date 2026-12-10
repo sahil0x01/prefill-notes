@@ -4,7 +4,7 @@ import { Icon, type IconName } from "./icons";
 
 export type MenuItem =
   | "sep"
-  | { label: string; icon?: IconName; hint?: string; checked?: boolean; onSelect: () => void };
+  | { label: string; icon?: IconName; hint?: string; checked?: boolean; disabled?: boolean; onSelect: () => void };
 
 type Open = { x: number; y: number; items: MenuItem[] };
 
@@ -45,7 +45,7 @@ function Menu({ x, y, items, onClose }: Open & { onClose: () => void }) {
 
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
-    ref.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    ref.current?.querySelector<HTMLElement>("[role=menuitem]:not(:disabled)")?.focus();
     const down = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
     };
@@ -55,7 +55,7 @@ function Menu({ x, y, items, onClose }: Open & { onClose: () => void }) {
         onClose();
         return;
       }
-      const buttons = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+      const buttons = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]:not(:disabled)") ?? [])];
       const i = buttons.indexOf(document.activeElement as HTMLElement);
       const go = (n: number) => {
         e.preventDefault();
@@ -94,11 +94,12 @@ function Menu({ x, y, items, onClose }: Open & { onClose: () => void }) {
               <button
                 key={i}
                 role="menuitem"
+                disabled={item.disabled}
                 onClick={() => {
                   onClose();
                   item.onSelect();
                 }}
-                className="flex h-8 w-full items-center gap-3 px-3 text-left text-[13px] outline-none hover:bg-ink hover:text-paper focus:bg-ink focus:text-paper"
+                className="flex h-8 w-full items-center gap-3 px-3 text-left text-[13px] outline-none hover:bg-ink hover:text-paper focus:bg-ink focus:text-paper disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink"
               >
                 {item.icon ? <Icon name={item.icon} /> : <span className="w-4 shrink-0" />}
                 <span className="flex-1 truncate">{item.label}</span>

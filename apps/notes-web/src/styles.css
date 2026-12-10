@@ -298,3 +298,10 @@ html[data-theme="terminal"] {
   pointer-events: none;
   color: color-mix(in srgb, var(--color-muted) 55%, transparent);
 }
+
+/* while a pane or the sidebar is being resized, keep the cursor and block text selection everywhere */
+html.resizing-vertical, html.resizing-vertical * { cursor: col-resize !important; user-select: none !important; }
+html.resizing-horizontal, html.resizing-horizontal * { cursor: row-resize !important; user-select: none !important; }
+
+/* thin, square scrollbars in the paper colours */
+* { scrollbar-width: thin; scrollbar-color: var(--color-hair) transparent; }

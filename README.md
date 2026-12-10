@@ -121,9 +121,15 @@ inside them or at the top level. Right-click anywhere (a folder, a page, empty s
 new page / new folder / rename / duplicate / export / delete; names are typed in place, F2
 renames and Del deletes. Drag pages and folders onto a folder (or empty space for the top
 level) to move them; dropping a folder into itself is refused. Opened pages become tabs.
-Split a tab right or down (Ctrl/⌘ \\, or the tab bar), up to four groups, drag tabs between
-groups or to reorder, middle-click or Alt W to close. Only the open tabs are kept in memory;
-there are no resizable dividers yet.
+Panes split right or down to any depth (up to six), like a code editor: the layout is a tree,
+so a column can sit inside a row. Drag the divider between panes, or the edge of the sidebar,
+to resize (arrow keys nudge, double-click resets); both are remembered, along with the open
+tabs, in `localStorage` (page ids only, cleared on log out). Tabs work like a browser's: pin
+(pinned tabs sit first and survive "close others"), reorder by dragging, drag onto another
+pane's tab bar to move, or onto a pane's edge to split there; middle-click closes; the tab
+menu has close others / to the right / all, reopen closed tab, split, show in sidebar, copy
+path and export. Shortcuts: Ctrl/⌘ \\ split right (⇧ for down), Alt W close, Alt ⇧ T reopen,
+Alt P pin, Alt N new page, Alt B sidebar, Alt [ and ] previous/next tab, Alt 1-9 jump to a tab.
 
 **Pixel icons.** Controls are icons, not words: 8x8 bitmaps written as text in
 `src/icons-art.ts`, drawn crisp in the current text colour. Every one keeps a `title` and

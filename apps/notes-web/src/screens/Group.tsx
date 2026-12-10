@@ -1,0 +1,373 @@
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useContextMenu, type MenuItem } from "../ContextMenu";
+import { Icon, type IconName } from "../icons";
+import { TYPE_PAGE, TYPE_TAB, dragHas, dragging } from "../notes/dnd";
+import { pathOf, type Folder } from "../notes/tree";
+import type { Entry, Page } from "../notes/types";
+import { MAX_GROUPS, leafCount, type Action, type Edge, type Leaf, type Workspace } from "../notes/workspace";
+import { Editor } from "./Editor";
+
+export type GroupCtx = {
+  ws: Workspace;
+  dispatch: (a: Action) => void;
+  pages: Map<string, Entry<Page>>;
+  folders: Folder[];
+  onEdit: (id: string, patch: Partial<Pick<Page, "title" | "body" | "notebook">>) => void;
+  onNewPage: () => void;
+  onReveal: (page: string) => void;
+  onExport: (page: Entry<Page>) => void;
+};
+
+type Zone = Edge | "center";
+
+/** Which part of a group a drag is over: near an edge splits that side, the middle drops in. */
+function zoneAt(e: { clientX: number; clientY: number }, r: DOMRect): Zone {
+  const d: [number, Edge][] = [
+    [(e.clientX - r.left) / r.width, "left"],
+    [1 - (e.clientX - r.left) / r.width, "right"],
+    [(e.clientY - r.top) / r.height, "top"],
+    [1 - (e.clientY - r.top) / r.height, "bottom"],
+  ];
+  const [m, edge] = d.reduce((a, b) => (b[0] < a[0] ? b : a));
+  return m > 0.27 ? "center" : edge;
+}
+
+const ZONE_BOX: Record<Zone, string> = {
+  center: "inset-0",
+  left: "inset-y-0 left-0 w-1/2",
+  right: "inset-y-0 right-0 w-1/2",
+  top: "inset-x-0 top-0 h-1/2",
+  bottom: "inset-x-0 bottom-0 h-1/2",
+};
+
+function BarButton({ icon, label, onClick, disabled }: { icon: IconName; label: string; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void; disabled?: boolean }) {
+  return (
+    <button type="button" aria-label={label} title={label} disabled={disabled} onClick={onClick} className="grid w-8 shrink-0 place-items-center text-muted hover:bg-hair hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted">
+      <Icon name={icon} />
+    </button>
+  );
+}
+
+export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: GroupCtx }) {
+  const { ws, dispatch, pages, folders } = ctx;
+  const cm = useContextMenu();
+  const strip = useRef<HTMLDivElement>(null);
+  const [tabDrop, setTabDrop] = useState<number | null>(null);
+  const [zone, setZone] = useState<Zone | null>(null);
+  const focused = leaf.id === ws.focus;
+  const count = leafCount(ws);
+  const canSplit = count < MAX_GROUPS;
+  const active = leaf.active ? pages.get(leaf.active) : undefined;
+  const tabs = leaf.tabs.filter((t) => pages.has(t));
+
+  // keep the active tab in view when there are more tabs than fit
+  useEffect(() => {
+    if (leaf.active) strip.current?.querySelector(`[data-tab="${CSS.escape(leaf.active)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [leaf.active, tabs.length]);
+
+  const newId = () => crypto.randomUUID();
+  const split = (edge: Edge, page?: string) => dispatch({ type: "split", group: leaf.id, edge, id: newId(), page });
+  const path = (p: Entry<Page>) => [...pathOf(folders, p.data.notebook).map((f) => f.data.name), p.data.title || "Untitled"].join(" / ");
+
+  // ── dropping tabs and pages from the sidebar
+
+  const readDrag = (e: DragEvent): { page: string; from?: string } | null => {
+    const raw = e.dataTransfer.getData(TYPE_TAB);
+    if (raw) {
+      try {
+        const v = JSON.parse(raw);
+        if (typeof v.page === "string" && typeof v.from === "string") return v;
+      } catch {
+        /* not ours */
+      }
+      return null;
+    }
+    const page = e.dataTransfer.getData(TYPE_PAGE);
+    return page && pages.has(page) ? { page } : null;
+  };
+
+  /** Dropping a group's only tab on itself would do nothing, so don't offer it. */
+  const pointless = () => dragging.tab?.from === leaf.id && leaf.tabs.length === 1;
+
+  function dropOnTabs(e: DragEvent, at: number) {
+    e.preventDefault();
+    e.stopPropagation();
+    setTabDrop(null);
+    const d = readDrag(e);
+    if (!d) return;
+    if (d.from) dispatch({ type: "move", page: d.page, from: d.from, to: leaf.id, index: at });
+    else dispatch({ type: "open", page: d.page, group: leaf.id });
+  }
+
+  function overTabs(e: DragEvent, at: number) {
+    if (!dragHas(e, TYPE_TAB, TYPE_PAGE)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    setZone(null);
+    setTabDrop(at);
+  }
+
+  function overBody(e: DragEvent) {
+    if (!dragHas(e, TYPE_TAB, TYPE_PAGE)) return;
+    // capture phase: the editor must not also treat this as a text drop
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "move";
+    if (pointless()) return setZone(null);
+    const z = zoneAt(e, e.currentTarget.getBoundingClientRect());
+    setTabDrop(null);
+    setZone(z !== "center" && !canSplit ? "center" : z);
+  }
+
+  function dropOnBody(e: DragEvent) {
+    if (!dragHas(e, TYPE_TAB, TYPE_PAGE)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const z = zone ?? "center";
+    setZone(null);
+    const d = readDrag(e);
+    if (!d || pointless()) return;
+    if (z !== "center") dispatch({ type: "split", group: leaf.id, edge: z, id: newId(), page: d.page, from: d.from });
+    else if (d.from) dispatch({ type: "move", page: d.page, from: d.from, to: leaf.id });
+    else dispatch({ type: "open", page: d.page, group: leaf.id });
+  }
+
+  // ── the tab menu: what you'd expect from a browser, plus the editor things
+
+  function tabMenu(e: React.MouseEvent, id: string) {
+    const p = pages.get(id);
+    if (!p) return;
+    const pinned = leaf.pinned.includes(id);
+    const at = leaf.tabs.indexOf(id);
+    const loose = leaf.tabs.filter((t) => !leaf.pinned.includes(t));
+    const others = ws.closed.some((c) => !leaf.tabs.includes(c));
+    const next = count > 1 ? true : false;
+    const items: MenuItem[] = [
+      { label: pinned ? "Unpin tab" : "Pin tab", icon: "pin", hint: "Alt P", onSelect: () => dispatch({ type: "pin", group: leaf.id, page: id, pinned: !pinned }) },
+      "sep",
+      { label: "Close", icon: "x", hint: "Alt W", onSelect: () => dispatch({ type: "close", group: leaf.id, page: id }) },
+      { label: "Close other tabs", disabled: loose.filter((t) => t !== id).length === 0, onSelect: () => dispatch({ type: "closeOthers", group: leaf.id, page: id }) },
+      { label: "Close tabs to the right", disabled: !leaf.tabs.slice(at + 1).some((t) => !leaf.pinned.includes(t)), onSelect: () => dispatch({ type: "closeRight", group: leaf.id, page: id }) },
+      { label: "Close all tabs", disabled: loose.length === 0, onSelect: () => dispatch({ type: "closeAll", group: leaf.id }) },
+      { label: "Reopen closed tab", icon: "undo", hint: "Alt ⇧ T", disabled: !others, onSelect: () => dispatch({ type: "reopen" }) },
+      "sep",
+      { label: "Split right", icon: "split-right", hint: "Ctrl \\", disabled: !canSplit, onSelect: () => split("right", id) },
+      { label: "Split down", icon: "split-down", hint: "Ctrl ⇧ \\", disabled: !canSplit, onSelect: () => split("bottom", id) },
+      ...(next
+        ? [{ label: "Move to the other group", icon: "split-right" as IconName, onSelect: () => moveToOther(id) }]
+        : []),
+      "sep",
+      { label: "Show in sidebar", icon: "folder", onSelect: () => ctx.onReveal(id) },
+      { label: "Copy path", icon: "copy", onSelect: () => void navigator.clipboard?.writeText(path(p)) },
+      { label: "Export as markdown", icon: "download", onSelect: () => ctx.onExport(p) },
+    ];
+    cm.show(e, items);
+  }
+
+  function moveToOther(page: string) {
+    const order = flat(ws);
+    const i = order.indexOf(leaf.id);
+    const to = order[(i + 1) % order.length];
+    if (to !== leaf.id) dispatch({ type: "move", page, from: leaf.id, to });
+  }
+
+  function moreMenu(e: React.MouseEvent<HTMLButtonElement>) {
+    const r = e.currentTarget.getBoundingClientRect();
+    const loose = leaf.tabs.filter((t) => !leaf.pinned.includes(t));
+    cm.at(r.right - 190, r.bottom + 2, [
+      { label: "Split right", icon: "split-right", hint: "Ctrl \\", disabled: !leaf.active || !canSplit, onSelect: () => split("right") },
+      { label: "Split down", icon: "split-down", hint: "Ctrl ⇧ \\", disabled: !leaf.active || !canSplit, onSelect: () => split("bottom") },
+      "sep",
+      { label: "Reopen closed tab", icon: "undo", hint: "Alt ⇧ T", disabled: !ws.closed.some((c) => !leaf.tabs.includes(c)), onSelect: () => dispatch({ type: "reopen" }) },
+      { label: "Close all tabs", icon: "x", disabled: loose.length === 0, onSelect: () => dispatch({ type: "closeAll", group: leaf.id }) },
+      "sep",
+      { label: "Make all panes equal", disabled: count < 2, onSelect: () => dispatch({ type: "equalize" }) },
+    ]);
+  }
+
+  // ── keyboard inside the tab strip
+
+  function tabKeys(e: KeyboardEvent, id: string) {
+    const i = tabs.indexOf(id);
+    const go = (n: number) => {
+      e.preventDefault();
+      const to = tabs[(n + tabs.length) % tabs.length];
+      dispatch({ type: "activate", group: leaf.id, page: to });
+      requestAnimationFrame(() => strip.current?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(to)}"]`)?.focus());
+    };
+    if (e.key === "ArrowRight") go(i + 1);
+    else if (e.key === "ArrowLeft") go(i - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(tabs.length - 1);
+    else if (e.key === "Delete") {
+      e.preventDefault();
+      dispatch({ type: "close", group: leaf.id, page: id });
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      dispatch({ type: "activate", group: leaf.id, page: id });
+    } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      const r = e.currentTarget.getBoundingClientRect();
+      tabMenu({ clientX: r.left + 12, clientY: r.bottom, preventDefault() {}, stopPropagation() {} } as React.MouseEvent, id);
+    }
+  }
+
+  return (
+    <section
+      aria-label={`Editor group ${index + 1}`}
+      onPointerDownCapture={() => dispatch({ type: "focus", group: leaf.id })}
+      className="@container flex min-h-0 min-w-0 flex-1 flex-col"
+    >
+      <div className="flex h-9 shrink-0 bg-side">
+        <div
+          ref={strip}
+          role="tablist"
+          aria-label="Open pages"
+          onWheel={(e) => {
+            if (strip.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) strip.current.scrollLeft += e.deltaY;
+          }}
+          onDoubleClick={(e) => {
+            if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.fill) ctx.onNewPage();
+          }}
+          onDragOver={(e) => overTabs(e, tabs.length)}
+          onDrop={(e) => dropOnTabs(e, tabs.length)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setTabDrop(null);
+          }}
+          className="flex min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {tabs.map((id, i) => {
+            const p = pages.get(id)!;
+            const on = leaf.active === id;
+            const pinned = leaf.pinned.includes(id);
+            const name = p.data.title || "Untitled";
+            return (
+              <div
+                key={id}
+                role="tab"
+                data-tab={id}
+                tabIndex={on ? 0 : -1}
+                aria-selected={on}
+                title={path(p)}
+                draggable
+                onDragStart={(e) => {
+                  dragging.tab = { page: id, from: leaf.id };
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData(TYPE_TAB, JSON.stringify({ page: id, from: leaf.id }));
+                  e.dataTransfer.setData("text/plain", name);
+                }}
+                onDragEnd={() => {
+                  dragging.tab = null;
+                  setTabDrop(null);
+                  setZone(null);
+                }}
+                onDragOver={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  overTabs(e, e.clientX < r.left + r.width / 2 ? i : i + 1);
+                }}
+                onDrop={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  dropOnTabs(e, e.clientX < r.left + r.width / 2 ? i : i + 1);
+                }}
+                onClick={() => dispatch({ type: "activate", group: leaf.id, page: id })}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    dispatch({ type: "close", group: leaf.id, page: id });
+                  }
+                }}
+                onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+                onKeyDown={(e) => tabKeys(e, id)}
+                onContextMenu={(e) => tabMenu(e, id)}
+                style={pinned ? undefined : { flex: "0 1 184px", minWidth: 96 }}
+                className={`group relative flex h-full shrink-0 cursor-pointer items-center border-r border-b border-hair text-[13px] outline-none select-none focus-visible:underline ${
+                  pinned ? "w-9 justify-center" : "gap-2 pr-1 pl-3"
+                } ${
+                  on
+                    ? `border-b-paper bg-paper text-ink ${focused ? "shadow-[inset_0_2px_0_var(--color-ink)]" : "shadow-[inset_0_2px_0_var(--color-muted)]"}`
+                    : "text-muted hover:bg-hair/40 hover:text-ink"
+                }`}
+              >
+                {tabDrop === i && <span aria-hidden className="absolute inset-y-0 left-0 z-10 w-0.5 bg-ink" />}
+                {tabDrop === i + 1 && i === tabs.length - 1 && <span aria-hidden className="absolute inset-y-0 right-0 z-10 w-0.5 bg-ink" />}
+                <Icon name={pinned ? "pin" : "file"} />
+                {!pinned && (
+                  <>
+                    <span className="min-w-0 flex-1 truncate">{name}</span>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={`Close ${name}`}
+                      title="Close (Alt W)"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        dispatch({ type: "close", group: leaf.id, page: id });
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      className={`grid size-6 shrink-0 place-items-center hover:bg-hair ${on ? "" : "opacity-0 group-hover:opacity-100"}`}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })}
+          <span data-fill="1" className="relative min-w-8 flex-1 border-b border-hair">
+            {tabDrop === tabs.length && tabs.length > 0 && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-ink" />}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-stretch border-b border-l border-hair">
+          <BarButton icon="plus" label="New page (Alt N)" onClick={() => { dispatch({ type: "focus", group: leaf.id }); ctx.onNewPage(); }} />
+          {/* the split buttons give way to the More menu in narrow panes */}
+          <span className="hidden @md:contents">
+            <BarButton icon="split-right" label="Split right (Ctrl \)" disabled={!leaf.active || !canSplit} onClick={() => split("right")} />
+            <BarButton icon="split-down" label="Split down (Ctrl Shift \)" disabled={!leaf.active || !canSplit} onClick={() => split("bottom")} />
+          </span>
+          <BarButton icon="more" label="More" onClick={moreMenu} />
+        </div>
+      </div>
+
+      <div
+        className="relative min-h-0 flex-1"
+        onDragOverCapture={overBody}
+        onDropCapture={dropOnBody}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setZone(null);
+        }}
+      >
+        <div className="h-full overflow-y-auto">
+          {active ? (
+            <Editor key={`${leaf.id}:${active.id}`} page={active} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+          ) : (
+            <div className="grid h-full min-h-[40dvh] place-items-center text-muted">
+              <div className="flex flex-col items-center gap-5">
+                <Icon name="file" size={6} className="opacity-30" />
+                <button
+                  onClick={() => {
+                    dispatch({ type: "focus", group: leaf.id });
+                    ctx.onNewPage();
+                  }}
+                  aria-label="New page"
+                  title="New page (Alt N)"
+                  className="grid size-10 place-items-center border border-hair hover:border-ink hover:text-ink"
+                >
+                  <Icon name="file-plus" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+        {zone && <div aria-hidden className={`pointer-events-none absolute z-30 border-2 border-dashed border-ink bg-ink/10 ${ZONE_BOX[zone]}`} />}
+      </div>
+      {cm.menu}
+    </section>
+  );
+}
+
+function flat(w: Workspace): string[] {
+  const out: string[] = [];
+  const walk = (n: Workspace["root"]) => (n.kind === "leaf" ? out.push(n.id) : n.children.forEach(walk));
+  walk(w.root);
+  return out;
+}

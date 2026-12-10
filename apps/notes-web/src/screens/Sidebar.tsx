@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { Icon, type IconName } from "../icons";
 import { TYPE_FOLDER, TYPE_PAGE, dragHas } from "../notes/dnd";
@@ -72,12 +72,15 @@ export function Sidebar({
   onOpen,
   onOpenSide,
   onExportPage,
+  reveal,
 }: {
   notes: Notes;
   activeId: string | null;
   onOpen: (id: string) => void;
   onOpenSide: (id: string) => void;
   onExportPage: (p: Entry<Page>) => void;
+  /** Ask to show a page in the tree: open its folders and scroll to it. */
+  reveal: { id: string; n: number } | null;
 }) {
   const folders = notes.notebooks;
   const pages = notes.pages;
@@ -96,6 +99,15 @@ export function Sidebar({
       if (!next.delete(id)) next.add(id);
       return next;
     });
+
+  useEffect(() => {
+    const p = reveal && pages.find((x) => x.id === reveal.id);
+    if (!reveal || !p) return;
+    setQuery("");
+    setOpen((o) => new Set([...o, ...pathOf(folders, p.data.notebook).map((f) => f.id)]));
+    const go = () => document.querySelector(`[data-page-id="${CSS.escape(reveal.id)}"]`)?.scrollIntoView({ block: "nearest" });
+    requestAnimationFrame(() => requestAnimationFrame(go));
+  }, [reveal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── actions
 
@@ -238,6 +250,7 @@ export function Sidebar({
       <li key={p.id} role="none">
         <button
           role="treeitem"
+          data-page-id={p.id}
           aria-level={depth + 1}
           aria-selected={active}
           draggable
@@ -351,7 +364,7 @@ export function Sidebar({
   const empty = folders.length === 0 && pages.length === 0 && !creating;
 
   return (
-    <aside className="flex max-h-[45dvh] flex-col border-b border-hair bg-side md:max-h-none md:min-h-0 md:border-r md:border-b-0">
+    <aside className="flex max-h-[45dvh] min-h-0 flex-1 flex-col border-b border-hair bg-side md:max-h-none md:border-b-0">
       <div className="flex h-14 shrink-0 items-center justify-between pr-2 pl-4">
         <Logo />
         <span className="flex">
