@@ -286,6 +286,32 @@ export class Vault {
     return out;
   }
 
+  /**
+   * Encrypt a record's contents. The record's id is bound in, so the server can't hand back
+   * one record's blob as another's; a changed blob or id fails to open.
+   */
+  async sealRecord(id: string, value: unknown): Promise<string> {
+    await sodium.ready;
+    if (!this.#accountKey) throw new Error("locked");
+    return enc(seal(this.#accountKey, `record:${id}`, sodium.from_string(JSON.stringify(value))));
+  }
+
+  /** Decrypt many records at once (one trip to the worker). A record that won't open comes back as null. */
+  async openRecords(items: { id: string; ciphertext: string }[]): Promise<(unknown | null)[]> {
+    await sodium.ready;
+    if (!this.#accountKey) throw new Error("locked");
+    const key = this.#accountKey;
+    return items.map(({ id, ciphertext }) => {
+      const plain = open(key, `record:${id}`, dec(ciphertext));
+      if (!plain) return null;
+      try {
+        return JSON.parse(sodium.to_string(plain));
+      } catch {
+        return null;
+      }
+    });
+  }
+
   /** Forget everything. */
   lock() {
     if (this.#recoveryKey) sodium.memzero(this.#recoveryKey);

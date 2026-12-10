@@ -96,7 +96,14 @@ function Main() {
         return <Security me={me} onBack={() => setView("home")} onChanged={(latest) => setState({ kind: "ready", me: latest })} />;
       }
       return me.user.email_verified ? (
-        <Shell me={me} onLogout={logout} onOpenSecurity={() => setView("security")} />
+        <Shell
+          me={me}
+          onLogout={logout}
+          onOpenSecurity={() => setView("security")}
+          onUsage={(bytes) =>
+            setState((s) => (s.kind === "ready" ? { kind: "ready", me: { ...s.me, plan: { ...s.me.plan, storage_used_bytes: bytes } } } : s))
+          }
+        />
       ) : (
         <VerifyEmail me={me} onVerified={(latest) => setState({ kind: "ready", me: latest })} onLogout={logout} />
       );

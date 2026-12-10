@@ -5,6 +5,7 @@ mod account;
 mod auth;
 mod mail;
 mod recovery;
+mod records;
 mod util;
 mod waitlist;
 
@@ -13,7 +14,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use axum::{
     extract::State,
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use sqlx::{
@@ -39,6 +40,7 @@ pub struct Limits {
     pub recover_ip: RateLimiter,
     pub recover_email: RateLimiter,
     pub account: RateLimiter,
+    pub writes: RateLimiter,
 }
 
 impl Limits {
@@ -54,6 +56,8 @@ impl Limits {
             recover_ip: RateLimiter::new(20, TEN_MINUTES),
             recover_email: RateLimiter::new(8, TEN_MINUTES),
             account: RateLimiter::new(5, TEN_MINUTES),
+            // Editing autosaves, so this is generous: 2 writes a second, sustained.
+            writes: RateLimiter::new(1200, TEN_MINUTES),
         }
     }
 }
@@ -122,6 +126,8 @@ fn router(state: AppState) -> Router {
         .route("/api/auth/recover/finish", post(recovery::finish))
         .route("/api/account/password", post(account::change_password))
         .route("/api/account/recovery-key", post(account::rotate_recovery_key))
+        .route("/api/records", get(records::list))
+        .route("/api/records/{id}", put(records::put).delete(records::delete))
         .route("/api/me", get(auth::me))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

@@ -1,0 +1,225 @@
+import { useCallback, useEffect, useReducer, useRef } from "react";
+import { api, ApiError, errorMessage } from "../api";
+import { vault } from "../crypto/client";
+import { isContent, isNotebook, isPage, type Content, type Entry, type Notebook, type Page } from "./types";
+
+export type Status = "loading" | "ready" | "error";
+/** `error` carries a message; `offline` means the write is waiting to retry. */
+export type SaveState = { kind: "saved" } | { kind: "saving" } | { kind: "offline" } | { kind: "error"; message: string };
+
+const SAVE_DELAY_MS = 600;
+const RETRY_MS = 5000;
+const POLL_MS = 15000;
+
+/**
+ * The notebooks and pages of one signed-in, unlocked account.
+ *
+ * - Everything is decrypted in the worker and held in memory only.
+ * - Edits show immediately and are saved a moment later (optimistic).
+ * - Each write names the version it started from. If another device got there first the
+ *   server says so, and we keep BOTH: the other device's version stays, and ours is saved
+ *   as a "conflicted copy" page, so nothing typed is ever thrown away.
+ * - A poll and focus/online events pull changes made on other devices.
+ */
+export function useNotes(onUsage: (bytes: number) => void) {
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  const [state, setState] = useReducer(
+    (s: { status: Status; save: SaveState; error: string | null }, patch: Partial<{ status: Status; save: SaveState; error: string | null }>) => ({ ...s, ...patch }),
+    { status: "loading" as Status, save: { kind: "saved" } as SaveState, error: null },
+  );
+
+  const entries = useRef(new Map<string, Entry>());
+  /** Edits not yet confirmed by the server, newest content per record. */
+  const dirty = useRef(new Map<string, Content>());
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const chains = useRef(new Map<string, Promise<void>>());
+  const cursor = useRef(0);
+  const usage = useRef(onUsage);
+  usage.current = onUsage;
+
+  const touch = () => bump();
+
+  /** Pull everything after the cursor. `force` applies the server's copy even over unsaved edits. */
+  const pull = useCallback(async (force?: string) => {
+    for (;;) {
+      const page = await api.listRecords(cursor.current);
+      const live = page.records.filter((r) => !r.deleted);
+      const opened = await vault.openRecords(live.map((r) => ({ id: r.id, ciphertext: r.ciphertext })));
+      const byId = new Map(live.map((r, i) => [r.id, opened[i]]));
+      for (const r of page.records) {
+        const keepLocal = dirty.current.has(r.id) && r.id !== force;
+        if (r.deleted) {
+          if (keepLocal) continue;
+          entries.current.delete(r.id);
+          dirty.current.delete(r.id);
+          continue;
+        }
+        const data = byId.get(r.id);
+        if (!isContent(data) || keepLocal) continue;
+        entries.current.set(r.id, { id: r.id, version: r.version, data });
+        if (r.id === force) dirty.current.delete(r.id);
+      }
+      cursor.current = page.next;
+      if (!page.more) break;
+    }
+    touch();
+  }, []);
+
+  // ── load, then keep in step with other devices
+  useEffect(() => {
+    let stopped = false;
+    const sync = () => pull().catch(() => {});
+    pull().then(
+      () => !stopped && setState({ status: "ready" }),
+      (e) => !stopped && setState({ status: "error", error: errorMessage(e) }),
+    );
+    const timer = setInterval(sync, POLL_MS);
+    addEventListener("focus", sync);
+    addEventListener("online", sync);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      removeEventListener("focus", sync);
+      removeEventListener("online", sync);
+      timers.current.forEach(clearTimeout);
+    };
+  }, [pull]);
+
+  // ── saving
+  const conflict = useCallback(
+    async (id: string, mine: Content) => {
+      await pull(id); // adopt what the other device saved
+      if (mine.type === "page") {
+        const copyId = crypto.randomUUID();
+        const copy: Page = { ...mine, title: `${mine.title || "Untitled"} (conflicted copy)`, updated: Date.now() };
+        entries.current.set(copyId, { id: copyId, version: 0, data: copy });
+        dirty.current.set(copyId, copy);
+        touch();
+        void flush(copyId);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pull],
+  );
+
+  const writeOnce = useCallback(
+    async (id: string) => {
+      const mine = dirty.current.get(id);
+      const entry = entries.current.get(id);
+      if (!mine || !entry) return;
+      setState({ save: { kind: "saving" } });
+      try {
+        const res = await api.putRecord(id, entry.version, await vault.sealRecord(id, mine));
+        usage.current(res.storage_used_bytes);
+        const now = entries.current.get(id);
+        if (now) now.version = res.version;
+        // Typed more while this was in flight? Keep it dirty and save again.
+        if (dirty.current.get(id) === mine) dirty.current.delete(id);
+        else schedule(id);
+        setState({ save: dirty.current.size ? { kind: "saving" } : { kind: "saved" } });
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "version_conflict") {
+          dirty.current.delete(id);
+          await conflict(id, mine);
+          setState({ save: { kind: "saved" } });
+        } else if (e instanceof ApiError && e.code === "record_deleted") {
+          entries.current.delete(id);
+          dirty.current.delete(id);
+          setState({ save: { kind: "saved" } });
+        } else if (e instanceof ApiError && e.status !== 0 && e.status < 500) {
+          // Refused for good (out of storage, unverified…): keep the text, say why, don't hammer.
+          setState({ save: { kind: "error", message: errorMessage(e) } });
+        } else {
+          setState({ save: { kind: "offline" } });
+          timers.current.set(id, setTimeout(() => void flush(id), RETRY_MS));
+        }
+      }
+      touch();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [conflict],
+  );
+
+  /** Writes to one record are strictly one after another, so versions never race. */
+  function flush(id: string): Promise<void> {
+    const next = (chains.current.get(id) ?? Promise.resolve()).then(() => writeOnce(id));
+    chains.current.set(id, next);
+    return next;
+  }
+
+  function schedule(id: string) {
+    clearTimeout(timers.current.get(id));
+    timers.current.set(id, setTimeout(() => void flush(id), SAVE_DELAY_MS));
+  }
+
+  // ── actions
+  function edit<T extends Content>(id: string, change: (data: T) => T) {
+    const entry = entries.current.get(id);
+    if (!entry) return;
+    const data = change(entry.data as T);
+    entry.data = data;
+    dirty.current.set(id, data);
+    setState({ save: { kind: "saving" } });
+    touch();
+    schedule(id);
+  }
+
+  function create(data: Content): string {
+    const id = crypto.randomUUID();
+    entries.current.set(id, { id, version: 0, data });
+    dirty.current.set(id, data);
+    touch();
+    void flush(id);
+    return id;
+  }
+
+  const createNotebook = (name: string) =>
+    create({ type: "notebook", name, cover: Math.floor(Math.random() * 6), created: Date.now() });
+  const createPage = (notebook: string) =>
+    create({ type: "page", notebook, title: "", body: "", created: Date.now(), updated: Date.now() });
+
+  const renameNotebook = (id: string, name: string) => edit<Notebook>(id, (n) => ({ ...n, name }));
+  const editPage = (id: string, patch: Partial<Pick<Page, "title" | "body">>) =>
+    edit<Page>(id, (p) => ({ ...p, ...patch, updated: Date.now() }));
+
+  /** Delete records (a page, or a notebook and its pages). Never-saved ones just disappear. */
+  async function remove(ids: string[]) {
+    for (const id of ids) {
+      clearTimeout(timers.current.get(id));
+      await chains.current.get(id); // let an in-flight save land first, so the version is right
+      const entry = entries.current.get(id);
+      dirty.current.delete(id);
+      entries.current.delete(id);
+      touch();
+      if (!entry || entry.version === 0) continue;
+      try {
+        usage.current((await api.deleteRecord(id, entry.version)).storage_used_bytes);
+      } catch (e) {
+        setState({ save: { kind: "error", message: errorMessage(e) } });
+        await pull().catch(() => {}); // put back whatever the server still has
+      }
+    }
+  }
+
+  const all = [...entries.current.values()];
+  const notebooks = all.filter(isNotebook).sort((a, b) => a.data.created - b.data.created);
+  const pages = all.filter(isPage);
+
+  return {
+    ...state,
+    notebooks,
+    pages,
+    retry: () => {
+      setState({ status: "loading" });
+      pull().then(
+        () => setState({ status: "ready" }),
+        (e) => setState({ status: "error", error: errorMessage(e) }),
+      );
+    },
+    createNotebook,
+    createPage,
+    renameNotebook,
+    editPage,
+    remove,
+  };
+}

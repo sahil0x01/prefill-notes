@@ -86,6 +86,9 @@ and are not saved, so a reload asks for the password again.
 | `POST /api/auth/recover/finish` | Sets the new password keys *and a new recovery key*, signs out every session, returns `200` + a new session |
 | `POST /api/account/password` | Change password (needs the current one). Other sessions are signed out |
 | `POST /api/account/recovery-key` | Replace the recovery key (needs the current password) |
+| `GET /api/records?since=N` | Encrypted records changed after change-feed position N (paged) |
+| `PUT /api/records/{id}` `{base_version, ciphertext}` | Create (`base_version` 0) or update a record; `409 version_conflict`, `402 storage_full`, `403 email_unverified` |
+| `DELETE /api/records/{id}?base_version=N` | Delete a record and free its storage |
 | `GET /api/me` | Account, plan, usage and the wrapped key bundle; `401` without a session |
 
 Sessions are random 256-bit tokens in an `HttpOnly`, `SameSite=Strict` cookie, stored
@@ -93,6 +96,16 @@ as SHA-256 hashes, valid for 30 days. Rate limits are per IP and per email, in m
 
 Needs `AUTH_SECRET` (32+ random characters) in the environment. `COOKIE_SECURE`
 defaults to `true`; `.env.example` turns it off for plain-http local dev.
+
+**Notebooks and pages.** Everything a person writes is a *record*: an id, a version and a
+blob. A notebook, a page, its title and which notebook it sits in are all *inside* the
+ciphertext, sealed with the account key and bound to the record id, so the server sees
+neither content nor structure. Writes name the version they started from; if another device
+saved first the server answers `409`, the browser keeps the other device's version and saves
+the local text as a "(conflicted copy)" page, so a typed word is never lost. Storage counts
+the ciphertext bytes, checked under a row lock so two writes can't both squeeze under the
+limit; shrinking and deleting are always allowed, even when full. Deleted records keep a row
+(so other devices hear about it) but drop their bytes.
 
 **Recovery and password changes.** Nothing a person owns is encrypted with the password
 directly, so neither needs a re-encryption: the account key is just wrapped again.

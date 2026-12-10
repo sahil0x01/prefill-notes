@@ -1,0 +1,33 @@
+/** What goes inside an encrypted record. The server never sees any of this. */
+export type Notebook = {
+  type: "notebook";
+  name: string;
+  /** Index into the cover patterns. */
+  cover: number;
+  created: number;
+};
+
+export type Page = {
+  type: "page";
+  notebook: string;
+  title: string;
+  body: string;
+  created: number;
+  updated: number;
+};
+
+export type Content = Notebook | Page;
+
+/** A decrypted record plus the version the server last confirmed. */
+export type Entry<T extends Content = Content> = { id: string; version: number; data: T };
+
+export const isNotebook = (e: Entry): e is Entry<Notebook> => e.data.type === "notebook";
+export const isPage = (e: Entry): e is Entry<Page> => e.data.type === "page";
+
+export function isContent(value: unknown): value is Content {
+  const v = value as Content | null;
+  if (!v || typeof v !== "object") return false;
+  if (v.type === "notebook") return typeof v.name === "string";
+  if (v.type === "page") return typeof v.notebook === "string" && typeof v.title === "string" && typeof v.body === "string";
+  return false;
+}

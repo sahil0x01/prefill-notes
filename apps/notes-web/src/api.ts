@@ -17,11 +17,11 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(path: string, body?: unknown): Promise<T> {
+async function call<T>(path: string, body?: unknown, method?: "PUT" | "DELETE"): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
-      method: body === undefined ? "GET" : "POST",
+      method: method ?? (body === undefined ? "GET" : "POST"),
       headers: body === undefined ? undefined : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: "same-origin",
@@ -33,6 +33,10 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
   if (!res.ok) throw new ApiError(data.error ?? "server_error", res.status);
   return data;
 }
+
+/** One encrypted record as the server stores it. */
+export type RemoteRecord = { id: string; version: number; seq: number; deleted: boolean; ciphertext: string };
+export type Written = { version: number; seq: number; storage_used_bytes: number };
 
 export const api = {
   /** The signed-in account, or null when there is no session. */
@@ -74,6 +78,10 @@ export const api = {
       recovery_wrapped_account_key: c.recovery_wrapped_account_key,
       recovery_auth_key: c.recovery_auth_key,
     }),
+  listRecords: (since: number) => call<{ records: RemoteRecord[]; next: number; more: boolean }>(`/api/records?since=${since}&limit=200`),
+  putRecord: (id: string, baseVersion: number, ciphertext: string) =>
+    call<Written>(`/api/records/${id}`, { base_version: baseVersion, ciphertext }, "PUT"),
+  deleteRecord: (id: string, baseVersion: number) => call<Written>(`/api/records/${id}?base_version=${baseVersion}`, {}, "DELETE"),
   verifyEmail: (token: string) => call<{ ok: true }>("/api/auth/verify-email", { token }),
   resendVerification: () => call<{ ok: true }>("/api/auth/resend-verification", {}),
 };
@@ -84,6 +92,9 @@ const MESSAGES: Record<string, string> = {
   email_taken: "There's already an account with that email. Log in instead.",
   rate_limited: "Too many tries. Wait a few minutes and try again.",
   invalid_token: "This link has expired or was already used.",
+  storage_full: "You're out of storage. Delete something, or upgrade for more room.",
+  email_unverified: "Verify your email address first.",
+  version_conflict: "This changed somewhere else.",
   invalid_recovery: "That email and recovery key don't match.",
   unauthorized: "You need to log in first.",
   network: "Couldn't reach the server. Check your connection.",

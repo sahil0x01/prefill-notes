@@ -93,4 +93,27 @@ test("account keys, login, password change, recovery key and recovery", async ()
   assert.equal(await rv3.finishRecovery(done.recovery_wrapped_account_key, "whatever password"), null);
 
   // the account key never changed across all of that: same private-key wrapping still opens
+
+  // ---- records: sealed per id, tamper-evident, locked vaults refuse
+  const rvault = new Vault();
+  await rvault.createAccount("records password 1");
+  const rid = "11111111-1111-4111-8111-111111111111";
+  const sealed = await rvault.sealRecord(rid, { type: "page", title: "Hello", body: "naïve café ✓" });
+  assert.match(sealed, /^[A-Za-z0-9_-]+$/);
+  assert.deepEqual((await rvault.openRecords([{ id: rid, ciphertext: sealed }]))[0], { type: "page", title: "Hello", body: "naïve café ✓" });
+  // the same plaintext seals differently each time (random nonce)
+  assert.notEqual(sealed, await rvault.sealRecord(rid, { type: "page", title: "Hello", body: "naïve café ✓" }));
+  // another record's id, or a flipped byte, does not open
+  const other = "22222222-2222-4222-8222-222222222222";
+  assert.equal((await rvault.openRecords([{ id: other, ciphertext: sealed }]))[0], null);
+  const bytes = Buffer.from(sealed, "base64url");
+  bytes[bytes.length - 1] ^= 1;
+  assert.equal((await rvault.openRecords([{ id: rid, ciphertext: bytes.toString("base64url") }]))[0], null);
+  // a different account's key cannot read it
+  const stranger = new Vault();
+  await stranger.createAccount("another password 1");
+  assert.equal((await stranger.openRecords([{ id: rid, ciphertext: sealed }]))[0], null);
+  // locking forgets the key
+  rvault.lock();
+  await assert.rejects(rvault.sealRecord(rid, {}), /locked/);
 });
