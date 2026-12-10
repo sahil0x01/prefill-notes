@@ -6,6 +6,8 @@ import { pathOf, type Folder } from "../notes/tree";
 import type { Entry, Page } from "../notes/types";
 import { MAX_GROUPS, leafCount, type Action, type Edge, type Leaf, type Workspace } from "../notes/workspace";
 import { Editor } from "./Editor";
+import { Canvas } from "./Canvas";
+import { isCanvas } from "../notes/page";
 
 export type GroupCtx = {
   ws: Workspace;
@@ -14,6 +16,7 @@ export type GroupCtx = {
   folders: Folder[];
   onEdit: (id: string, patch: Partial<Pick<Page, "title" | "body" | "notebook">>) => void;
   onNewPage: () => void;
+  onNewCanvas: () => void;
   onReveal: (page: string) => void;
   onExport: (page: Entry<Page>) => void;
   sidebarOpen: boolean;
@@ -297,7 +300,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
                     on ? (focused ? "bg-ink text-paper" : "bg-muted text-paper") : "text-muted group-hover:bg-hair/70 group-hover:text-ink"
                   }`}
                 >
-                  <Icon name={pinned ? "pin" : "file"} />
+                  <Icon name={pinned ? "pin" : isCanvas(p.data) ? "canvas" : "file"} />
                   {!pinned && (
                     <>
                       <span className="min-w-0 flex-1 truncate group-focus-visible:underline">{name}</span>
@@ -344,12 +347,16 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
       >
         <div className="h-full overflow-y-auto">
           {active ? (
-            <Editor key={`${leaf.id}:${active.id}`} page={active} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+            isCanvas(active.data) ? (
+              <Canvas key={`${leaf.id}:${active.id}`} page={active} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+            ) : (
+              <Editor key={`${leaf.id}:${active.id}`} page={active} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+            )
           ) : (
             <div className="grid h-full min-h-[40dvh] place-items-center text-muted">
               <div className="flex flex-col items-center gap-5">
                 <Icon name="file" size={3} className="opacity-30" />
-                <button
+                <div className="flex gap-2"><button
                   onClick={() => {
                     dispatch({ type: "focus", group: leaf.id });
                     ctx.onNewPage();
@@ -360,6 +367,17 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
                 >
                   <Icon name="file-plus" />
                 </button>
+                <button
+                  onClick={() => {
+                    dispatch({ type: "focus", group: leaf.id });
+                    ctx.onNewCanvas();
+                  }}
+                  aria-label="New drawing"
+                  title="New drawing (Alt D)"
+                  className="grid size-10 place-items-center border border-hair hover:border-ink hover:text-ink"
+                >
+                  <Icon name="canvas" />
+                </button></div>
               </div>
             </div>
           )}

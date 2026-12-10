@@ -4,7 +4,8 @@ import { useContextMenu } from "../ContextMenu";
 import { Sash } from "../Sash";
 import { Icon, type IconName } from "../icons";
 import { useNotes, type SaveState } from "../notes/store";
-import { download, fileName, wordCount } from "../notes/text";
+import { download, fileName } from "../notes/text";
+import { exportOf, isCanvas, wordsIn } from "../notes/page";
 import { childFolders, childPages, pathOf } from "../notes/tree";
 import type { Entry, Page } from "../notes/types";
 import { activePage, focusedLeaf, initialWorkspace, parseWorkspace, reduce } from "../notes/workspace";
@@ -140,6 +141,7 @@ export function Shell({
   const open = (id: string) => dispatch({ type: "open", page: id });
   const openSide = (id: string) => dispatch({ type: "openSide", page: id, id: crypto.randomUUID() });
   const newPage = () => open(notes.createPage(""));
+  const newCanvas = () => open(notes.createCanvas("", "Untitled drawing"));
   const toggleSidebar = () => setSidebar((x) => ({ ...x, open: !x.open }));
   const showInSidebar = (id: string) => {
     setSidebar((s) => ({ ...s, open: true }));
@@ -150,7 +152,10 @@ export function Shell({
     onLogout();
   };
 
-  const exportPage = (p: Entry<Page>) => download(`${fileName(p.data.title)}.md`, `# ${p.data.title || "Untitled"}\n\n${p.data.body}\n`);
+  const exportPage = (p: Entry<Page>) => {
+    const x = exportOf(p.data);
+    download(`${fileName(p.data.title)}.${x.ext}`, x.text, x.mime);
+  };
 
   /** Everything as one markdown file, in tree order. Built in the browser; nothing is uploaded. */
   function exportAll() {
@@ -161,7 +166,7 @@ export function Shell({
         out.push(`${h} ${f.data.name}\n`);
         walk(f.id, depth + 1);
       }
-      for (const p of childPages(notes.pages, notes.notebooks, parent)) out.push(`${h} ${p.data.title || "Untitled"}\n\n${p.data.body}\n`);
+      for (const p of childPages(notes.pages, notes.notebooks, parent)) out.push(`${h} ${p.data.title || "Untitled"}\n\n${isCanvas(p.data) ? "(drawing)" : p.data.body}\n`);
     };
     walk(null, 0);
     download("prefill Notes export.md", out.join("\n"));
@@ -194,6 +199,7 @@ export function Shell({
       else if (e.code === "KeyT" && e.shiftKey) run(() => dispatch({ type: "reopen" }));
       else if (e.code === "KeyP" && g.active) run(() => dispatch({ type: "pin", group: g.id, page: g.active!, pinned: !g.pinned.includes(g.active!) }));
       else if (e.code === "KeyN") run(newPage);
+      else if (e.code === "KeyD") run(newCanvas);
       else if (e.code === "KeyB") run(() => setSidebar((s) => ({ ...s, open: !s.open })));
       else if (e.code === "BracketLeft") run(() => dispatch({ type: "cycle", delta: -1 }));
       else if (e.code === "BracketRight") run(() => dispatch({ type: "cycle", delta: 1 }));
@@ -247,7 +253,7 @@ export function Shell({
         </div>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <Workspace
-            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar }}
+            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onNewCanvas: newCanvas, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar }}
           />
         </main>
       </div>
@@ -268,10 +274,10 @@ export function Shell({
                 <span className="text-ink">{page.data.title || "Untitled"}</span>
               </span>
             </span>
-            <Readout icon="lines" label="Words">
-              {wordCount(page.data.body).toLocaleString()}
+            <Readout icon={isCanvas(page.data) ? "canvas" : "lines"} label={isCanvas(page.data) ? "Words in the drawing" : "Words"}>
+              {wordsIn(page.data).toLocaleString()}
             </Readout>
-            <Cell icon="download" label="Export this page as markdown" onClick={() => exportPage(page)} />
+            <Cell icon="download" label={isCanvas(page.data) ? "Export this drawing as SVG" : "Export this page as markdown"} onClick={() => exportPage(page)} />
             <Cell icon="trash" label="Delete this page" onClick={() => void removeActive()} />
           </>
         ) : (

@@ -131,6 +131,13 @@ menu has close others / to the right / all, reopen closed tab, split, show in si
 path and export. Shortcuts: Ctrl/⌘ \\ split right (⇧ for down), Alt W close, Alt ⇧ T reopen,
 Alt P pin, Alt N new page, Alt B sidebar, Alt [ and ] previous/next tab, Alt 1-9 jump to a tab.
 
+**Drawings.** A page can be a drawing board (new drawing: sidebar, `Alt D`). Boxes, sticky notes,
+text, pen strokes, images and arrows on an infinite, zoomable dot grid. Arrows glue to the sides
+of boxes and re-route at right angles when you move them. A drawing is stored as JSON in the page
+body, so it is encrypted, versioned and synced exactly like a text page (`notes/draw.ts` is the
+pure model; `screens/Canvas.tsx` the board). Keys: V select, H pan, R box, A arrow, P pen, T text,
+S sticky, I image; Del, ⌘Z / ⇧⌘Z, ⌘D duplicate, ⇧1 fit. Export is SVG.
+
 **Pixel icons.** Controls are icons, not words: 16x16 bitmaps with 1px strokes, drawn in
 `src/icons-art.ts` with a few line and box primitives so diagonals step like pixel art, and
 rendered crisp in the current text colour. Every one keeps a `title` and `aria-label`. Add

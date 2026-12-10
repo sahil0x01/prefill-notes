@@ -25,8 +25,8 @@ export function fileName(title: string): string {
 }
 
 /** Save text as a file the person downloads. Only ever called from a click. */
-export function download(name: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+export function download(name: string, text: string, mime = "text/markdown") {
+  const url = URL.createObjectURL(new Blob([text], { type: `${mime};charset=utf-8` }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;

@@ -1,3 +1,4 @@
+import { emptyDoc, serialize } from "./draw";
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { api, ApiError, errorMessage } from "../api";
 import { vault } from "../crypto/client";
@@ -177,12 +178,14 @@ export function useNotes(onUsage: (bytes: number) => void) {
   const createNotebook = (name: string, parent: string | null = null) =>
     create({ type: "notebook", name, cover: 0, created: Date.now(), parent });
   /** A page in a folder, or at the top level when `notebook` is "". */
-  const createPage = (notebook: string, title = "", body = "") =>
-    create({ type: "page", notebook, title, body, created: Date.now(), updated: Date.now() });
+  const createPage = (notebook: string, title = "", body = "", kind?: "canvas") =>
+    create({ type: "page", notebook, title, body, ...(kind ? { kind } : {}), created: Date.now(), updated: Date.now() });
+  /** An empty drawing page. */
+  const createCanvas = (notebook: string, title = "") => createPage(notebook, title, serialize(emptyDoc()), "canvas");
   const moveNotebook = (id: string, parent: string | null) => edit<Notebook>(id, (n) => ({ ...n, parent }));
   const duplicatePage = (id: string): string | null => {
     const e = entries.current.get(id);
-    return e && e.data.type === "page" ? createPage(e.data.notebook, `${e.data.title || "Untitled"} copy`, e.data.body) : null;
+    return e && e.data.type === "page" ? createPage(e.data.notebook, `${e.data.title || "Untitled"} copy`, e.data.body, e.data.kind) : null;
   };
 
   const renameNotebook = (id: string, name: string) => edit<Notebook>(id, (n) => ({ ...n, name }));
@@ -225,6 +228,7 @@ export function useNotes(onUsage: (bytes: number) => void) {
     },
     createNotebook,
     createPage,
+    createCanvas,
     renameNotebook,
     moveNotebook,
     duplicatePage,

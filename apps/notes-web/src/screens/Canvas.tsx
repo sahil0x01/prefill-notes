@@ -1,0 +1,875 @@
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from "react";
+import { useContextMenu } from "../ContextMenu";
+import { Icon, type IconName } from "../icons";
+import * as D from "../notes/draw";
+import type { Arrow, Box, Doc, El, Label, Pt, Rect, View } from "../notes/draw";
+import type { Entry, Page } from "../notes/types";
+
+type Tool = "select" | "hand" | "box" | "arrow" | "pen" | "text" | "sticky" | "image";
+type Corner = "nw" | "ne" | "sw" | "se";
+type Drag =
+  | { kind: "pan"; sx: number; sy: number; view: View }
+  | { kind: "move"; base: Doc; ids: string[]; start: Pt; lead: Rect; moved: boolean }
+  | { kind: "marquee"; start: Pt; keep: string[] }
+  | { kind: "resize"; base: Doc; id: string; corner: Corner; rect: Rect }
+  | { kind: "end"; base: Doc; id: string; which: "a" | "b" }
+  | { kind: "make"; tool: "box" | "sticky"; start: Pt }
+  | { kind: "arrow"; start: D.End }
+  | { kind: "pen"; pts: Pt[] };
+
+const TOOLS: { tool: Tool; icon: IconName; key: string; label: string }[] = [
+  { tool: "select", icon: "cursor", key: "V", label: "Select" },
+  { tool: "hand", icon: "hand", key: "H", label: "Pan" },
+  { tool: "box", icon: "box", key: "R", label: "Box" },
+  { tool: "arrow", icon: "arrow", key: "A", label: "Arrow" },
+  { tool: "pen", icon: "pen", key: "P", label: "Pen" },
+  { tool: "text", icon: "type", key: "T", label: "Text" },
+  { tool: "sticky", icon: "sticky", key: "S", label: "Sticky note" },
+  { tool: "image", icon: "image", key: "I", label: "Image" },
+];
+const KEY_TOOL = Object.fromEntries(TOOLS.map((t) => [`Key${t.key}`, t.tool])) as Record<string, Tool>;
+const HISTORY = 100;
+const INK = "var(--color-ink)";
+const PAPER = "var(--color-paper)";
+
+let ctx2d: CanvasRenderingContext2D | null | undefined;
+/** Real text widths for hit testing, from an offscreen canvas. */
+const measure: D.Measure = (text, size, bold) => {
+  if (ctx2d === undefined) ctx2d = document.createElement("canvas").getContext("2d");
+  if (!ctx2d) return D.estimate(text, size, bold);
+  ctx2d.font = `${bold ? 700 : 400} ${size}px system-ui, sans-serif`;
+  const lines = text.split("\n");
+  return { w: Math.max(...lines.map((l) => ctx2d!.measureText(l).width), 1), h: lines.length * size * 1.35 };
+};
+
+async function readImage(file: File): Promise<string | null> {
+  if (!file.type.startsWith("image/") || file.type === "image/svg+xml") return null;
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) return null;
+  const k = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(bmp.width * k));
+  c.height = Math.max(1, Math.round(bmp.height * k));
+  c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
+  let url = c.toDataURL("image/webp", 0.85);
+  if (!url.startsWith("data:image/webp")) url = c.toDataURL("image/jpeg", 0.8);
+  return url.length <= D.MAX_BYTES / 2 ? url : c.toDataURL("image/jpeg", 0.6);
+}
+
+const newId = () => crypto.randomUUID();
+const sizeCss = (r: Rect): CSSProperties => ({ left: r.x, top: r.y, width: r.w, height: r.h });
+
+function normRect(a: Pt, b: Pt): Rect {
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+}
+
+export function Canvas({ page, onChange }: { page: Entry<Page>; onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void }) {
+  const { body } = page.data;
+  const root = useRef<HTMLDivElement>(null);
+  const files = useRef<HTMLInputElement>(null);
+  const cm = useContextMenu();
+  const viewKey = `prefill-notes-view:${page.id}`;
+
+  const [doc, setDoc] = useState<Doc>(() => D.parse(body));
+  const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
+  const [tool, setTool] = useState<Tool>("select");
+  const [sel, setSel] = useState<string[]>([]);
+  const [draft, setDraft] = useState<El | null>(null);
+  const [marquee, setMarquee] = useState<Rect | null>(null);
+  const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
+  const [notice, setNotice] = useState("");
+  const [hist, setHist] = useState({ undo: 0, redo: 0 });
+  const [space, setSpace] = useState(false);
+  const [ready, setReady] = useState(false);
+
+  const undo = useRef<Doc[]>([]);
+  const redo = useRef<Doc[]>([]);
+  const drag = useRef<Drag | null>(null);
+  const emitted = useRef(body);
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const pointer = useRef<Pt>({ x: 0, y: 0 });
+
+  // A change that came from another device replaces the drawing.
+  useEffect(() => {
+    if (body === emitted.current) return;
+    emitted.current = body;
+    setDoc(D.parse(body));
+    setSel([]);
+  }, [body]);
+
+  // First layout: restore this page's view, or fit the drawing.
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    let saved: View | null = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(viewKey) ?? "null");
+    } catch {}
+    const ok = saved && [saved.x, saved.y, saved.k].every(Number.isFinite);
+    setView(ok ? saved! : D.fitView(D.contentBounds(docRef.current, undefined, measure), el.clientWidth, el.clientHeight, 80, 1));
+    setReady(true);
+    root.current?.focus({ preventScroll: true });
+  }, [viewKey]);
+  useEffect(() => {
+    if (ready) sessionStorage.setItem(viewKey, JSON.stringify(view));
+  }, [view, ready, viewKey]);
+
+  // Wheel: scroll pans, pinch or ctrl/cmd + wheel zooms toward the pointer.
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const scale = e.deltaMode === 1 ? 16 : 1;
+      if (e.ctrlKey || e.metaKey) setView((v) => D.zoomAt(v, v.k * Math.exp((-e.deltaY * scale) / 240), e.clientX - r.left, e.clientY - r.top));
+      else setView((v) => ({ ...v, x: v.x - e.deltaX * scale, y: v.y - e.deltaY * scale }));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // ── changing the drawing
+
+  /** Replace the drawing and record it for undo. `prev` is what to undo back to. */
+  function commit(next: Doc, prev: Doc = docRef.current) {
+    if (next === prev) return;
+    if (D.sizeOf(next) > D.MAX_BYTES) {
+      setNotice("This drawing is full: remove an image or some strokes to add more.");
+      setDoc(prev);
+      return;
+    }
+    setNotice("");
+    undo.current = [...undo.current.slice(-(HISTORY - 1)), prev];
+    redo.current = [];
+    setHist({ undo: undo.current.length, redo: 0 });
+    setDoc(next);
+    const text = D.serialize(next);
+    emitted.current = text;
+    onChangeRef.current({ body: text });
+  }
+
+  function travel(from: React.MutableRefObject<Doc[]>, to: React.MutableRefObject<Doc[]>) {
+    const target = from.current.pop();
+    if (!target) return;
+    to.current.push(docRef.current);
+    setDoc(target);
+    const text = D.serialize(target);
+    emitted.current = text;
+    onChangeRef.current({ body: text });
+    setSel((s) => s.filter((id) => target.els.some((e) => e.id === id)));
+    setHist({ undo: undo.current.length, redo: redo.current.length });
+  }
+  const doUndo = () => travel(undo, redo);
+  const doRedo = () => travel(redo, undo);
+
+  const selected = doc.els.filter((e) => sel.includes(e.id));
+  const only = selected.length === 1 ? selected[0] : null;
+
+  function deleteSel() {
+    if (!sel.length) return;
+    commit(D.remove(doc, sel));
+    setSel([]);
+  }
+  function duplicateSel() {
+    if (!sel.length) return;
+    const { doc: next, ids } = D.duplicate(doc, sel, newId);
+    commit(next);
+    setSel(ids);
+  }
+  const reorderSel = (to: "front" | "back") => sel.length && commit(D.reorder(doc, sel, to));
+  const restyle = (patch: Partial<Box> & Partial<Arrow> & Partial<Label>) => {
+    let next = doc;
+    for (const e of selected) {
+      const ok = (patch.style && e.t === "box") || ((patch.dashed !== undefined || patch.head !== undefined) && e.t === "arrow") || ((patch.size || patch.bold !== undefined) && e.t === "text");
+      if (ok) next = D.update(next, e.id, patch as Partial<El>);
+    }
+    commit(next);
+  };
+
+  function startEdit(id: string) {
+    const e = D.byId(doc, id);
+    if (!e) return;
+    const text = e.t === "box" ? (e.sub ? `${e.title}\n${e.sub}` : e.title) : e.t === "sticky" || e.t === "text" ? e.text : e.t === "arrow" ? e.label : null;
+    if (text === null) return;
+    setSel([id]);
+    setEdit({ id, text });
+  }
+
+  function finishEdit(save = true) {
+    const cur = edit;
+    setEdit(null);
+    root.current?.focus({ preventScroll: true });
+    if (!cur) return;
+    const e = D.byId(doc, cur.id);
+    if (!e) return;
+    if (!save) {
+      if (e.t === "text" && !e.text) commit(D.remove(doc, [e.id]), doc);
+      return;
+    }
+    const t = cur.text;
+    if (e.t === "text" && !t.trim()) {
+      commit(D.remove(doc, [e.id]));
+      setSel([]);
+    } else if (e.t === "box") {
+      const [title, ...rest] = t.split("\n");
+      commit(D.update<Box>(doc, e.id, { title, sub: rest.join("\n") }));
+    } else if (e.t === "sticky" || e.t === "text") commit(D.update(doc, e.id, { text: t } as Partial<El>));
+    else if (e.t === "arrow") commit(D.update<Arrow>(doc, e.id, { label: t }));
+  }
+
+  async function addImages(list: FileList | File[], at?: Pt) {
+    let next = docRef.current;
+    const ids: string[] = [];
+    let n = 0;
+    for (const f of Array.from(list)) {
+      const src = await readImage(f);
+      if (!src) continue;
+      const img = await new Promise<HTMLImageElement>((ok) => Object.assign(new Image(), { onload() { ok(this as unknown as HTMLImageElement); }, src }));
+      const k = Math.min(1, 360 / Math.max(img.width, img.height));
+      const c = at ?? centre();
+      const el: El = { t: "image", id: newId(), x: D.snap(c.x - (img.width * k) / 2 + n * 16), y: D.snap(c.y - (img.height * k) / 2 + n * 16), w: Math.round(img.width * k), h: Math.round(img.height * k), src };
+      next = D.add(next, el);
+      ids.push(el.id);
+      n++;
+    }
+    if (ids.length) {
+      commit(next, docRef.current);
+      setSel(ids);
+      setTool("select");
+    } else if (list.length) setNotice("Only PNG, JPEG, WebP and GIF images can be added.");
+  }
+
+  // ── view helpers
+
+  const rectOfView = () => root.current?.getBoundingClientRect() ?? ({ left: 0, top: 0, width: 800, height: 600 } as DOMRect);
+  function toCanvas(e: { clientX: number; clientY: number }): Pt {
+    const r = rectOfView();
+    return { x: (e.clientX - r.left - view.x) / view.k, y: (e.clientY - r.top - view.y) / view.k };
+  }
+  function centre(): Pt {
+    const r = rectOfView();
+    return { x: (r.width / 2 - view.x) / view.k, y: (r.height / 2 - view.y) / view.k };
+  }
+  const zoomBy = (f: number) => {
+    const r = rectOfView();
+    setView((v) => D.zoomAt(v, v.k * f, r.width / 2, r.height / 2));
+  };
+  const fit = (ids?: string[]) => {
+    const r = rectOfView();
+    setView(D.fitView(D.contentBounds(doc, ids, measure), r.width, r.height, 80, ids ? 2 : 1));
+  };
+
+  // ── pointer
+
+  const grab = 7 / view.k;
+
+  function onPointerDown(e: RPointerEvent<HTMLDivElement>) {
+    if (edit) {
+      finishEdit();
+      return;
+    }
+    root.current?.focus({ preventScroll: true });
+    if (e.button === 2) return;
+    const p = toCanvas(e);
+    const t = e.target as HTMLElement;
+    root.current!.setPointerCapture(e.pointerId);
+
+    if (e.button === 1 || tool === "hand" || space) {
+      drag.current = { kind: "pan", sx: e.clientX, sy: e.clientY, view };
+      return;
+    }
+    if (tool === "select") {
+      if (t.dataset.corner && only) {
+        const r = D.rectOf(only);
+        if (r) drag.current = { kind: "resize", base: doc, id: only.id, corner: t.dataset.corner as Corner, rect: r };
+        return;
+      }
+      if (t.dataset.end && only?.t === "arrow") {
+        drag.current = { kind: "end", base: doc, id: only.id, which: t.dataset.end as "a" | "b" };
+        return;
+      }
+      const id = D.hit(doc, p, grab, measure);
+      if (id) {
+        const ids = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => s !== id) : [...sel, id]) : sel.includes(id) ? sel : [id];
+        setSel(ids);
+        if (ids.includes(id)) {
+          const lead = D.contentBounds(doc, ids, measure)!;
+          drag.current = { kind: "move", base: doc, ids, start: p, lead, moved: false };
+        }
+      } else {
+        if (!e.shiftKey) setSel([]);
+        drag.current = { kind: "marquee", start: p, keep: e.shiftKey ? sel : [] };
+      }
+      return;
+    }
+    if (tool === "box" || tool === "sticky") drag.current = { kind: "make", tool, start: { x: D.snap(p.x), y: D.snap(p.y) } };
+    else if (tool === "arrow") {
+      const g = D.glue(doc, p, 14 / view.k);
+      const a: D.End = g ? { x: p.x, y: p.y, ...g } : { x: D.snap(p.x), y: D.snap(p.y) };
+      drag.current = { kind: "arrow", start: a };
+      setDraft({ t: "arrow", id: "draft", a, b: a, label: "", dashed: false, head: true });
+    } else if (tool === "pen") {
+      drag.current = { kind: "pen", pts: [p] };
+      setDraft({ t: "pen", id: "draft", pts: [p.x, p.y, p.x, p.y] });
+    } else if (tool === "text") {
+      const el: Label = { t: "text", id: newId(), x: D.snap(p.x), y: D.snap(p.y), text: "", size: 2, bold: false };
+      commit(D.add(doc, el));
+      setTool("select");
+      setSel([el.id]);
+      setEdit({ id: el.id, text: "" });
+      e.preventDefault();
+    } else if (tool === "image") files.current?.click();
+  }
+
+  function onPointerMove(e: RPointerEvent<HTMLDivElement>) {
+    const d = drag.current;
+    const p = toCanvas(e);
+    pointer.current = p;
+    if (!d) return;
+    switch (d.kind) {
+      case "pan":
+        setView({ ...d.view, x: d.view.x + e.clientX - d.sx, y: d.view.y + e.clientY - d.sy });
+        break;
+      case "move": {
+        let dx = p.x - d.start.x, dy = p.y - d.start.y;
+        if (!d.moved && Math.hypot(dx, dy) * view.k < 3) return;
+        d.moved = true;
+        dx = D.snap(d.lead.x + dx) - d.lead.x;
+        dy = D.snap(d.lead.y + dy) - d.lead.y;
+        setDoc(D.move(d.base, d.ids, dx, dy));
+        break;
+      }
+      case "marquee": {
+        const r = normRect(d.start, p);
+        setMarquee(r);
+        setSel([...new Set([...d.keep, ...D.within(doc, r, measure)])]);
+        break;
+      }
+      case "resize": {
+        const { rect: r, corner } = d;
+        const el = D.byId(d.base, d.id)!;
+        const left = corner.includes("w"), top = corner.includes("n");
+        const fx = left ? r.x + r.w : r.x, fy = top ? r.y + r.h : r.y; // the corner that stays put
+        let w = Math.max(D.GRID * 3, D.snap(Math.abs(p.x - fx))), h = Math.max(D.GRID * 3, D.snap(Math.abs(p.y - fy)));
+        if (el.t === "image") h = Math.max(16, Math.round((w * r.h) / r.w));
+        const x = p.x < fx ? fx - w : fx, y = p.y < fy ? fy - h : fy;
+        setDoc(D.update(d.base, d.id, { x, y, w, h } as Partial<El>));
+        break;
+      }
+      case "end": {
+        const g = D.glue(d.base, p, 14 / view.k, d.id);
+        setDoc(D.setEnd(d.base, d.id, d.which, g ? { x: p.x, y: p.y, ...g } : { x: D.snap(p.x), y: D.snap(p.y) }));
+        break;
+      }
+      case "make": {
+        const r = normRect(d.start, { x: D.snap(p.x), y: D.snap(p.y) });
+        if (r.w < 8 && r.h < 8) return;
+        setDraft(d.tool === "box"
+          ? { t: "box", id: "draft", ...r, title: "", sub: "", style: "plain" }
+          : { t: "sticky", id: "draft", ...r, text: "" });
+        break;
+      }
+      case "arrow": {
+        const g = D.glue(doc, p, 14 / view.k);
+        const b: D.End = g ? { x: p.x, y: p.y, ...g } : { x: D.snap(p.x), y: D.snap(p.y) };
+        setDraft({ t: "arrow", id: "draft", a: d.start, b, label: "", dashed: false, head: true });
+        break;
+      }
+      case "pen": {
+        d.pts.push(p);
+        setDraft({ t: "pen", id: "draft", pts: d.pts.flatMap((q) => [q.x, q.y]) });
+        break;
+      }
+    }
+  }
+
+  function onPointerUp(e: RPointerEvent<HTMLDivElement>) {
+    const d = drag.current;
+    drag.current = null;
+    if (root.current?.hasPointerCapture(e.pointerId)) root.current.releasePointerCapture(e.pointerId);
+    if (!d) return;
+    const p = toCanvas(e);
+    switch (d.kind) {
+      case "move":
+      case "resize":
+      case "end":
+        commit(docRef.current, d.base);
+        break;
+      case "marquee":
+        setMarquee(null);
+        break;
+      case "make": {
+        const r = normRect(d.start, { x: D.snap(p.x), y: D.snap(p.y) });
+        const click = r.w < 8 && r.h < 8;
+        const size = d.tool === "box" ? { w: 160, h: 72 } : { w: 240, h: 112 };
+        const el: El = d.tool === "box"
+          ? { t: "box", id: newId(), x: d.start.x, y: d.start.y, ...(click ? size : { w: Math.max(r.w, 48), h: Math.max(r.h, 32) }), ...(click ? {} : { x: r.x, y: r.y }), title: "", sub: "", style: "plain" }
+          : { t: "sticky", id: newId(), x: d.start.x, y: d.start.y, ...(click ? size : { w: Math.max(r.w, 96), h: Math.max(r.h, 64) }), ...(click ? {} : { x: r.x, y: r.y }), text: "" };
+        setDraft(null);
+        commit(D.add(doc, el));
+        setTool("select");
+        setSel([el.id]);
+        setEdit({ id: el.id, text: "" });
+        break;
+      }
+      case "arrow": {
+        const cur = draft?.t === "arrow" ? draft : null;
+        setDraft(null);
+        if (!cur) break;
+        const a = D.endPoint(doc, cur.a), b = D.endPoint(doc, cur.b);
+        if (Math.hypot(a.x - b.x, a.y - b.y) < 12) break;
+        const el: Arrow = { ...cur, id: newId() };
+        commit(D.add(doc, el));
+        setSel([el.id]);
+        setTool("select");
+        break;
+      }
+      case "pen": {
+        setDraft(null);
+        const pts = D.simplify(d.pts, 1.2 / view.k);
+        if (pts.length < 2 && Math.hypot(d.pts[0].x - p.x, d.pts[0].y - p.y) < 1) pts.push({ x: pts[0].x + 0.1, y: pts[0].y });
+        if (pts.length < 2) break;
+        const el: El = { t: "pen", id: newId(), pts: pts.flatMap((q) => [Math.round(q.x * 10) / 10, Math.round(q.y * 10) / 10]) };
+        commit(D.add(doc, el));
+        break; // stays on the pen, so a drawing can be made in strokes
+      }
+    }
+  }
+
+  function onDoubleClick(e: React.MouseEvent) {
+    if (tool !== "select") return;
+    const p = toCanvas(e);
+    const id = D.hit(doc, p, grab, measure);
+    if (id) return startEdit(id);
+    const el: Label = { t: "text", id: newId(), x: D.snap(p.x), y: D.snap(p.y), text: "", size: 2, bold: false };
+    commit(D.add(doc, el));
+    setSel([el.id]);
+    setEdit({ id: el.id, text: "" });
+  }
+
+  function onContextMenu(e: React.MouseEvent) {
+    const p = toCanvas(e);
+    const id = D.hit(doc, p, grab, measure);
+    if (id && !sel.includes(id)) setSel([id]);
+    const has = id || sel.length > 0;
+    cm.show(e, has
+      ? [
+          { label: "Edit text", icon: "edit", disabled: !id || D.byId(doc, id)?.t === "pen" || D.byId(doc, id)?.t === "image", onSelect: () => id && startEdit(id) },
+          { label: "Duplicate", icon: "copy", hint: "⌘D", onSelect: duplicateSel },
+          { label: "Bring to front", onSelect: () => reorderSel("front") },
+          { label: "Send to back", onSelect: () => reorderSel("back") },
+          "sep",
+          { label: "Delete", icon: "trash", hint: "Del", onSelect: deleteSel },
+        ]
+      : [
+          { label: "Fit drawing", icon: "fit", hint: "⇧1", onSelect: () => fit() },
+          { label: "Add image…", icon: "image", onSelect: () => files.current?.click() },
+          { label: "Select all", hint: "⌘A", onSelect: () => setSel(doc.els.map((x) => x.id)) },
+        ]);
+  }
+
+  function onKeyDown(e: React.KeyboardEvent) {
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.code === "Space") {
+      e.preventDefault();
+      setSpace(true);
+    } else if (mod && e.code === "KeyZ") {
+      e.preventDefault();
+      e.shiftKey ? doRedo() : doUndo();
+    } else if (mod && e.code === "KeyY") {
+      e.preventDefault();
+      doRedo();
+    } else if (mod && e.code === "KeyD") {
+      e.preventDefault();
+      duplicateSel();
+    } else if (mod && e.code === "KeyA") {
+      e.preventDefault();
+      setSel(doc.els.map((x) => x.id));
+    } else if (mod && e.code === "Digit0") {
+      e.preventDefault();
+      fit();
+    } else if (mod && (e.key === "=" || e.key === "+")) {
+      e.preventDefault();
+      zoomBy(1.25);
+    } else if (mod && e.key === "-") {
+      e.preventDefault();
+      zoomBy(0.8);
+    } else if (mod || e.altKey) return;
+    else if (e.shiftKey && e.code === "Digit1") fit();
+    else if (e.shiftKey && e.code === "Digit2") fit(sel);
+    else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      deleteSel();
+    } else if (e.key === "Escape") {
+      setSel([]);
+      setTool("select");
+    } else if (e.key === "Enter" && only) {
+      e.preventDefault();
+      startEdit(only.id);
+    } else if (e.key === "]") reorderSel("front");
+    else if (e.key === "[") reorderSel("back");
+    else if (e.key.startsWith("Arrow") && sel.length) {
+      e.preventDefault();
+      const s = e.shiftKey ? D.GRID * 4 : D.GRID;
+      commit(D.move(doc, sel, e.key === "ArrowLeft" ? -s : e.key === "ArrowRight" ? s : 0, e.key === "ArrowUp" ? -s : e.key === "ArrowDown" ? s : 0));
+    } else if (KEY_TOOL[e.code] && !e.shiftKey) {
+      const t = KEY_TOOL[e.code];
+      setTool(t);
+      if (t === "image") files.current?.click();
+    }
+  }
+
+  function onPaste(e: React.ClipboardEvent) {
+    const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
+    if (!imgs.length || (e.target as HTMLElement).tagName === "TEXTAREA") return;
+    e.preventDefault();
+    void addImages(imgs, pointer.current.x || pointer.current.y ? pointer.current : undefined);
+  }
+
+  // ── drawing
+
+  const bounds = (e: El) => D.boundsOf(doc, e, measure);
+  const all = draft ? [...doc.els, draft] : doc.els;
+  const nothing = doc.els.length === 0 && !draft;
+  const cursor = tool === "hand" || space ? "grab" : tool === "select" ? "default" : tool === "image" ? "copy" : "crosshair";
+  const handle = 9 / view.k;
+  const line = (pts: Pt[]) => pts.map((p) => `${p.x},${p.y}`).join(" ");
+
+  function renderText(e: El) {
+    const editing = edit?.id === e.id;
+    const field = (cls: string, style?: CSSProperties) => (
+      <textarea
+        autoFocus
+        aria-label="Text"
+        value={edit!.text}
+        rows={Math.max(1, edit!.text.split("\n").length)}
+        onChange={(ev) => setEdit({ id: e.id, text: ev.target.value })}
+        onBlur={() => finishEdit()}
+        onKeyDown={(ev) => {
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            finishEdit(false);
+          } else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+            ev.preventDefault();
+            finishEdit();
+          }
+          ev.stopPropagation();
+        }}
+        className={`pointer-events-auto block w-full resize-none overflow-hidden bg-transparent outline-none ${cls}`}
+        style={style}
+      />
+    );
+    if (e.t === "box") {
+      const dark = e.style === "dark";
+      const lines = e.sub ? `${e.title}\n${e.sub}` : e.title;
+      return (
+        <div
+          key={e.id}
+          className="absolute overflow-hidden px-4 py-2.5"
+          style={{
+            ...sizeCss(e),
+            background: dark ? INK : PAPER,
+            color: dark ? PAPER : INK,
+            border: `1.5px ${e.style === "dashed" ? "dashed" : "solid"} ${INK}`,
+            boxShadow: e.style === "dashed" ? "none" : `3px 3px 0 ${INK}`,
+            opacity: e.id === "draft" ? 0.5 : 1,
+          }}
+        >
+          {editing ? (
+            field("text-[16px] leading-[1.35] font-semibold")
+          ) : (
+            <>
+              <div className="text-[16px] leading-[1.35] font-semibold break-words whitespace-pre-wrap">{lines.split("\n")[0]}</div>
+              {e.sub && <div className="mt-0.5 font-mono text-[12px] leading-[1.4] break-words whitespace-pre-wrap opacity-70">{e.sub}</div>}
+            </>
+          )}
+        </div>
+      );
+    }
+    if (e.t === "sticky") {
+      return (
+        <div key={e.id} className="absolute overflow-hidden" style={{ ...sizeCss(e), background: PAPER, border: `1.5px solid ${INK}`, boxShadow: `3px 3px 0 ${INK}`, opacity: e.id === "draft" ? 0.5 : 1 }}>
+          <div className="dither-25 h-2.5 border-b" style={{ borderColor: INK }} />
+          <div className="px-3.5 py-3">
+            {editing ? field("text-[15px] leading-[1.5] font-medium") : <div className="text-[15px] leading-[1.5] font-medium break-words whitespace-pre-wrap">{e.text}</div>}
+          </div>
+        </div>
+      );
+    }
+    if (e.t === "text") {
+      const size = D.TEXT_SIZES[e.size - 1];
+      const css: CSSProperties = { fontSize: size, lineHeight: 1.35, fontWeight: e.bold ? 700 : 400 };
+      return (
+        <div key={e.id} className="absolute whitespace-pre" style={{ left: e.x, top: e.y, minWidth: 8, ...css }}>
+          {editing ? field("whitespace-pre", { ...css, width: Math.max(80, measure(edit!.text, size, e.bold).w + 24) }) : e.text}
+        </div>
+      );
+    }
+    if (e.t === "image") return <img key={e.id} src={e.src} alt="" draggable={false} className="absolute" style={{ ...sizeCss(e), imageRendering: "auto", border: `1px solid ${INK}` }} />;
+    return null;
+  }
+
+  const arrows = all.filter((e): e is Arrow => e.t === "arrow");
+
+  const selBounds = selected.map((e) => ({ e, r: bounds(e) }));
+  const group = selected.length > 1 ? D.contentBounds(doc, sel, measure) : null;
+  const resizable = only && D.rectOf(only) ? D.rectOf(only)! : null;
+  const showStyles = !edit && selected.some((e) => e.t === "box" || e.t === "arrow" || e.t === "text");
+
+  const Btn = ({ on, label, onClick, children, disabled }: { on?: boolean; label: string; onClick: () => void; children: React.ReactNode; disabled?: boolean }) => (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={on}
+      title={label}
+      disabled={disabled}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={onClick}
+      className={`grid size-8 place-items-center ${on ? "bg-ink text-paper" : "text-ink hover:bg-hair/60"} disabled:opacity-30 disabled:hover:bg-transparent`}
+    >
+      {children}
+    </button>
+  );
+
+  return (
+    <div
+      ref={root}
+      tabIndex={0}
+      role="application"
+      aria-label="Drawing board"
+      onKeyDown={onKeyDown}
+      onKeyUp={(e) => e.code === "Space" && setSpace(false)}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setSpace(false)}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onDoubleClick={onDoubleClick}
+      onContextMenu={onContextMenu}
+      onPaste={onPaste}
+      onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        void addImages(e.dataTransfer.files, toCanvas(e));
+      }}
+      className="relative h-full min-h-[60dvh] touch-none overflow-hidden bg-side outline-none select-none"
+      style={{
+        cursor,
+        backgroundImage: "radial-gradient(var(--color-hair) 1px, transparent 1.4px)",
+        backgroundSize: `${16 * view.k}px ${16 * view.k}px`,
+        backgroundPosition: `${view.x}px ${view.y}px`,
+      }}
+    >
+      <div className="pointer-events-none absolute top-0 left-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`, visibility: ready ? "visible" : "hidden" }}>
+        <svg className="absolute top-0 left-0 overflow-visible" width={1} height={1} shapeRendering="geometricPrecision">
+          {all.map((e) => {
+            if (e.t === "pen") {
+              const pts: Pt[] = [];
+              for (let i = 0; i + 1 < e.pts.length; i += 2) pts.push({ x: e.pts[i], y: e.pts[i + 1] });
+              return <polyline key={e.id} points={line(pts)} fill="none" stroke={INK} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />;
+            }
+            if (e.t !== "arrow") return null;
+            const pts = D.arrowPath(draft?.id === e.id ? D.emptyDoc() : doc, e);
+            const a = pts[pts.length - 1], q = pts[pts.length - 2] ?? a;
+            const ang = Math.atan2(a.y - q.y, a.x - q.x);
+            const s = 11;
+            const tip = (da: number) => `${a.x - s * Math.cos(ang + da)},${a.y - s * Math.sin(ang + da)}`;
+            const on = sel.includes(e.id);
+            return (
+              <g key={e.id} opacity={e.id === "draft" ? 0.6 : 1}>
+                {on && <polyline points={line(pts)} fill="none" stroke={INK} strokeOpacity={0.18} strokeWidth={9} vectorEffect="non-scaling-stroke" />}
+                <polyline points={line(pts)} fill="none" stroke={INK} strokeWidth={2} strokeDasharray={e.dashed ? "7 5" : undefined} vectorEffect="non-scaling-stroke" />
+                {e.head && pts.length > 1 && <polygon points={`${a.x},${a.y} ${tip(0.45)} ${tip(-0.45)}`} fill={INK} />}
+              </g>
+            );
+          })}
+        </svg>
+
+        {all.map(renderText)}
+
+        {arrows.map((a) => {
+          const pts = D.arrowPath(a.id === "draft" ? D.emptyDoc() : doc, a);
+          const editing = edit?.id === a.id;
+          if (!a.label && !editing) return null;
+          const m = D.labelPoint(pts);
+          return (
+            <div key={`l${a.id}`} className="absolute -translate-x-1/2 -translate-y-1/2 px-1.5 font-mono text-[12px] whitespace-nowrap" style={{ left: m.x, top: m.y, background: "var(--color-side)" }}>
+              {editing ? (
+                <input
+                  autoFocus
+                  aria-label="Arrow label"
+                  value={edit!.text}
+                  size={Math.max(6, edit!.text.length + 1)}
+                  onChange={(ev) => setEdit({ id: a.id, text: ev.target.value })}
+                  onBlur={() => finishEdit()}
+                  onKeyDown={(ev) => {
+                    if (ev.key === "Enter") finishEdit();
+                    else if (ev.key === "Escape") finishEdit(false);
+                    ev.stopPropagation();
+                  }}
+                  className="pointer-events-auto bg-transparent text-center outline-none"
+                />
+              ) : (
+                a.label
+              )}
+            </div>
+          );
+        })}
+
+        {/* selection */}
+        {!draft &&
+          selBounds.map(({ e, r }) => {
+            if (e.t === "arrow") return null;
+            const pad = 5 / view.k;
+            return <div key={`s${e.id}`} className="absolute" style={{ left: r.x - pad, top: r.y - pad, width: r.w + pad * 2, height: r.h + pad * 2, outline: `${1 / view.k}px dashed ${INK}` }} />;
+          })}
+        {group && <div className="absolute" style={{ ...sizeCss({ x: group.x - 8 / view.k, y: group.y - 8 / view.k, w: group.w + 16 / view.k, h: group.h + 16 / view.k }), outline: `${1 / view.k}px solid ${INK}` }} />}
+        {resizable && !edit &&
+          (["nw", "ne", "sw", "se"] as Corner[]).map((c) => (
+            <div
+              key={c}
+              data-corner={c}
+              className="pointer-events-auto absolute"
+              style={{
+                left: (c.includes("w") ? resizable.x : resizable.x + resizable.w) - handle / 2,
+                top: (c.includes("n") ? resizable.y : resizable.y + resizable.h) - handle / 2,
+                width: handle,
+                height: handle,
+                background: PAPER,
+                border: `${1.5 / view.k}px solid ${INK}`,
+                cursor: c === "nw" || c === "se" ? "nwse-resize" : "nesw-resize",
+              }}
+            />
+          ))}
+        {only?.t === "arrow" && !edit &&
+          (["a", "b"] as const).map((w) => {
+            const p = D.endPoint(doc, only[w]);
+            return (
+              <div
+                key={w}
+                data-end={w}
+                className="pointer-events-auto absolute rounded-full"
+                style={{ left: p.x - handle / 1.6, top: p.y - handle / 1.6, width: handle * 1.25, height: handle * 1.25, background: PAPER, border: `${1.5 / view.k}px solid ${INK}`, cursor: "move" }}
+              />
+            );
+          })}
+        {marquee && <div className="absolute" style={{ ...sizeCss(marquee), border: `${1 / view.k}px dashed ${INK}`, background: "color-mix(in srgb, var(--color-ink) 6%, transparent)" }} />}
+      </div>
+
+      {/* toolbar */}
+      <div className="absolute top-3 left-1/2 flex -translate-x-1/2 items-center border border-ink bg-paper p-0.5" style={{ boxShadow: `3px 3px 0 ${INK}` }} role="toolbar" aria-label="Drawing tools">
+        {TOOLS.map((t) => (
+          <Btn key={t.tool} on={tool === t.tool} label={`${t.label} (${t.key})`} onClick={() => (setTool(t.tool), t.tool === "image" && files.current?.click())}>
+            <Icon name={t.icon} />
+          </Btn>
+        ))}
+      </div>
+
+      {/* options for what's selected */}
+      {showStyles && (
+        <div className="absolute top-[58px] left-1/2 flex -translate-x-1/2 items-center gap-0.5 border border-ink bg-paper p-0.5" role="toolbar" aria-label="Style">
+          {selected.some((e) => e.t === "box") &&
+            (["plain", "dark", "dashed"] as const).map((s) => (
+              <Btn key={s} label={`${s[0].toUpperCase()}${s.slice(1)} box`} on={selected.every((e) => e.t !== "box" || e.style === s)} onClick={() => restyle({ style: s })}>
+                <span className="block size-4" style={{ border: `1.5px ${s === "dashed" ? "dashed" : "solid"} currentColor`, background: s === "dark" ? "currentColor" : "transparent" }} />
+              </Btn>
+            ))}
+          {selected.some((e) => e.t === "arrow") && (
+            <>
+              <Btn label="Dashed line" on={selected.some((e) => e.t === "arrow" && e.dashed)} onClick={() => restyle({ dashed: !selected.some((e) => e.t === "arrow" && e.dashed) })}>
+                <span className="block h-0 w-4 border-t-2 border-dashed border-current" />
+              </Btn>
+              <Btn label="Arrowhead" on={selected.some((e) => e.t === "arrow" && e.head)} onClick={() => restyle({ head: !selected.some((e) => e.t === "arrow" && e.head) })}>
+                <Icon name="arrow" />
+              </Btn>
+            </>
+          )}
+          {selected.some((e) => e.t === "text") && (
+            <>
+              {([1, 2, 3] as const).map((s) => (
+                <Btn key={s} label={["Small", "Medium", "Large"][s - 1] + " text"} on={selected.every((e) => e.t !== "text" || e.size === s)} onClick={() => restyle({ size: s })}>
+                  <span className="font-semibold" style={{ fontSize: 10 + s * 3 }}>A</span>
+                </Btn>
+              ))}
+              <Btn label="Bold" on={selected.some((e) => e.t === "text" && e.bold)} onClick={() => restyle({ bold: !selected.some((e) => e.t === "text" && e.bold) })}>
+                <Icon name="bold" />
+              </Btn>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* title */}
+      <input
+        aria-label="Drawing title"
+        value={page.data.title}
+        onChange={(e) => onChange({ title: e.target.value })}
+        onPointerDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.key === "Enter" && root.current?.focus()}
+        placeholder="Untitled drawing"
+        className="absolute top-3 left-3 w-[min(240px,calc(50%-130px))] truncate bg-transparent px-1 text-[15px] font-semibold tracking-[-0.01em] outline-none placeholder:text-muted/60 focus:bg-paper"
+      />
+
+      {nothing && ready && (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center text-center font-mono text-[12px] text-muted">
+          <div className="space-y-1.5">
+            <Icon name="canvas" size={3} className="mx-auto opacity-30" />
+            <p>R box · A arrow · P pen · T text · S sticky note</p>
+            <p>Double-click anywhere to write, scroll to pan, pinch or ⌘-scroll to zoom</p>
+          </div>
+        </div>
+      )}
+
+      {notice && (
+        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setNotice("")} className="absolute bottom-14 left-1/2 -translate-x-1/2 border border-ink bg-paper px-3 py-1.5 font-mono text-[12px]">
+          {notice}
+        </button>
+      )}
+
+      {/* zoom and history */}
+      <div className="absolute bottom-3 left-3 flex items-center border border-ink bg-paper" onPointerDown={(e) => e.stopPropagation()}>
+        <Btn label="Zoom out (⌘-)" onClick={() => zoomBy(0.8)}>
+          <Icon name="minus" />
+        </Btn>
+        <button type="button" aria-label="Reset zoom to 100%" title="Reset zoom" onClick={() => setView((v) => D.zoomAt(v, 1, rectOfView().width / 2, rectOfView().height / 2))} className="h-8 min-w-12 px-2 font-mono text-[12px] hover:bg-hair/60">
+          {Math.round(view.k * 100)}%
+        </button>
+        <Btn label="Zoom in (⌘+)" onClick={() => zoomBy(1.25)}>
+          <Icon name="plus" />
+        </Btn>
+        <Btn label="Fit drawing (⇧1)" onClick={() => fit()}>
+          <Icon name="fit" />
+        </Btn>
+      </div>
+      <div className="absolute bottom-3 left-[200px] flex items-center border border-ink bg-paper" onPointerDown={(e) => e.stopPropagation()}>
+        <Btn label="Undo (⌘Z)" disabled={!hist.undo} onClick={doUndo}>
+          <Icon name="undo" />
+        </Btn>
+        <Btn label="Redo (⇧⌘Z)" disabled={!hist.redo} onClick={doRedo}>
+          <Icon name="redo" />
+        </Btn>
+      </div>
+
+      <input
+        ref={files}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files) void addImages(e.target.files);
+          e.target.value = "";
+          setTool("select");
+        }}
+      />
+      {cm.menu}
+    </div>
+  );
+}

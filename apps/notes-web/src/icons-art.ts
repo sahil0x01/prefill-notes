@@ -169,6 +169,18 @@ const ART = {
   rule: draw((c) => c.h(2, 8, 12)),
   h1: draw((c) => (H(c), c.v(11, 4, 8), c.set(10, 5), c.h(9, 11, 5))),
   h2: draw((c) => (H(c), c.h(9, 4, 5), c.v(13, 5, 2), c.line(13, 7, 9, 10), c.h(9, 11, 5))),
+  // drawing page: a frame with a box and an arrow inside
+  canvas: draw((c) => (c.rect(2, 2, 13, 13), c.rect(4, 4, 4, 4), c.h(9, 11, 3), c.line(10, 10, 12, 11), c.line(10, 12, 12, 11))),
+  cursor: draw((c) => (c.v(4, 2, 11), c.line(4, 2, 12, 10), c.h(8, 10, 5), c.line(4, 12, 7, 10), c.line(8, 11, 10, 14), c.line(9, 11, 11, 14))),
+  hand: draw((c) => (c.v(4, 6, 6), c.v(7, 3, 8), c.v(10, 3, 8), c.v(13, 6, 5), c.h(4, 5, 1), c.h(7, 3, 4), c.h(11, 5, 3), c.line(4, 12, 7, 14), c.h(7, 14, 4), c.line(10, 14, 13, 11))),
+  box: draw((c) => (c.rect(2, 4, 12, 9), c.h(4, 6, 6), c.h(4, 8, 4))),
+  arrow: draw((c) => (c.h(2, 8, 11), c.line(9, 4, 13, 8), c.line(9, 12, 13, 8))),
+  pen: draw((c) => (c.line(3, 13, 3, 13), c.line(3, 13, 4, 10), c.line(4, 10, 11, 3), c.line(6, 12, 13, 5), c.line(3, 13, 6, 12), c.line(11, 3, 13, 5))),
+  type: draw((c) => (c.h(3, 3, 10), c.v(8, 3, 10), c.h(6, 12, 5))),
+  sticky: draw((c) => (c.rect(2, 2, 12, 12), c.h(2, 5, 12), c.h(4, 8, 7), c.h(4, 10, 5))),
+  image: draw((c) => (c.rect(2, 3, 13, 10), c.rect(4, 5, 2, 2), c.line(2, 12, 6, 8), c.line(6, 8, 9, 11), c.line(9, 11, 11, 9), c.line(11, 9, 14, 12))),
+  minus: draw((c) => c.h(3, 8, 10)),
+  fit: draw((c) => (c.h(2, 2, 4), c.v(2, 2, 4), c.h(10, 2, 4), c.v(13, 2, 4), c.h(2, 13, 4), c.v(2, 10, 4), c.h(10, 13, 4), c.v(13, 10, 4))),
   h3: draw((c) => (H(c), c.h(9, 4, 5), c.v(13, 5, 2), c.h(10, 7, 4), c.v(13, 8, 3), c.h(9, 11, 5))),
 } satisfies Record<string, string[]>;
 

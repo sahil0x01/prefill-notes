@@ -1,0 +1,402 @@
+/**
+ * The model behind a canvas page: a flat list of drawn elements (boxes, arrows, pen strokes,
+ * text, sticky notes, images) in paint order. It is stored as JSON inside the page body, so it is
+ * encrypted like everything else. Everything here is pure, so it can be tested without a browser.
+ */
+export type Side = "top" | "right" | "bottom" | "left";
+export type BoxStyle = "plain" | "dark" | "dashed";
+
+/** One end of an arrow: a free point, or glued to a side of another element. */
+export type End = { x: number; y: number; to?: string; side?: Side };
+
+export type Box = { t: "box"; id: string; x: number; y: number; w: number; h: number; title: string; sub: string; style: BoxStyle };
+export type Sticky = { t: "sticky"; id: string; x: number; y: number; w: number; h: number; text: string };
+export type Label = { t: "text"; id: string; x: number; y: number; text: string; size: 1 | 2 | 3; bold: boolean };
+/** A pen stroke: flat x,y pairs. */
+export type Pen = { t: "pen"; id: string; pts: number[] };
+export type Arrow = { t: "arrow"; id: string; a: End; b: End; label: string; dashed: boolean; head: boolean };
+export type Pic = { t: "image"; id: string; x: number; y: number; w: number; h: number; src: string };
+export type El = Box | Sticky | Label | Pen | Arrow | Pic;
+export type Doc = { v: 1; els: El[] };
+
+export type Rect = { x: number; y: number; w: number; h: number };
+export type Pt = { x: number; y: number };
+export type View = { x: number; y: number; k: number };
+
+export const GRID = 8;
+export const MIN_K = 0.2;
+export const MAX_K = 3;
+export const MAX_ELS = 2000;
+export const MAX_BYTES = 900_000; // a record may be at most 1 MiB once encrypted
+export const TEXT_SIZES = [13, 16, 22] as const;
+const STUB = 24;
+
+export const emptyDoc = (): Doc => ({ v: 1, els: [] });
+export const snap = (n: number) => Math.round(n / GRID) * GRID;
+export const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+
+// ── reading and writing
+
+const num = (v: unknown, d = 0) => (typeof v === "number" && Number.isFinite(v) ? clamp(v, -1e6, 1e6) : d);
+const str = (v: unknown, max = 5000) => (typeof v === "string" ? v.slice(0, max) : "");
+const SIDES = new Set(["top", "right", "bottom", "left"]);
+
+function readEnd(v: any): End {
+  const e: End = { x: num(v?.x), y: num(v?.y) };
+  if (typeof v?.to === "string") e.to = v.to.slice(0, 64);
+  if (SIDES.has(v?.side)) e.side = v.side;
+  return e;
+}
+
+/** Defensive: anything that isn't a drawing becomes an empty one, bad elements are dropped. */
+export function parse(body: string): Doc {
+  let raw: any;
+  try {
+    raw = JSON.parse(body);
+  } catch {
+    return emptyDoc();
+  }
+  if (!raw || !Array.isArray(raw.els)) return emptyDoc();
+  const seen = new Set<string>();
+  const els: El[] = [];
+  for (const v of raw.els.slice(0, MAX_ELS)) {
+    if (!v || typeof v.id !== "string" || !v.id || v.id.length > 64 || seen.has(v.id)) continue;
+    const id = v.id as string;
+    let el: El | null = null;
+    switch (v.t) {
+      case "box":
+        el = { t: "box", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 160), 24, 5000), h: clamp(num(v.h, 72), 24, 5000), title: str(v.title, 300), sub: str(v.sub, 300), style: v.style === "dark" || v.style === "dashed" ? v.style : "plain" };
+        break;
+      case "sticky":
+        el = { t: "sticky", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 240), 64, 5000), h: clamp(num(v.h, 112), 48, 5000), text: str(v.text) };
+        break;
+      case "text":
+        el = { t: "text", id, x: num(v.x), y: num(v.y), text: str(v.text), size: v.size === 1 || v.size === 3 ? v.size : 2, bold: v.bold === true };
+        break;
+      case "pen":
+        if (Array.isArray(v.pts) && v.pts.length >= 4) el = { t: "pen", id, pts: v.pts.slice(0, 20000).map((n: unknown) => num(n)).filter((_: number, i: number, a: number[]) => i < a.length - (a.length % 2)) };
+        break;
+      case "arrow":
+        el = { t: "arrow", id, a: readEnd(v.a), b: readEnd(v.b), label: str(v.label, 200), dashed: v.dashed === true, head: v.head !== false };
+        break;
+      case "image":
+        if (typeof v.src === "string" && v.src.startsWith("data:image/") && v.src.length <= MAX_BYTES) el = { t: "image", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 200), 16, 5000), h: clamp(num(v.h, 150), 16, 5000), src: v.src };
+        break;
+    }
+    if (el) (seen.add(id), els.push(el));
+  }
+  return { v: 1, els };
+}
+
+export const serialize = (d: Doc): string => JSON.stringify(d);
+export const sizeOf = (d: Doc): number => serialize(d).length;
+export const byId = (d: Doc, id: string | undefined): El | undefined => (id ? d.els.find((e) => e.id === id) : undefined);
+
+// ── geometry
+
+export const rectOf = (e: El): Rect | null => (e.t === "box" || e.t === "sticky" || e.t === "image" ? { x: e.x, y: e.y, w: e.w, h: e.h } : null);
+
+export function anchor(r: Rect, side: Side): Pt {
+  switch (side) {
+    case "top": return { x: r.x + r.w / 2, y: r.y };
+    case "bottom": return { x: r.x + r.w / 2, y: r.y + r.h };
+    case "left": return { x: r.x, y: r.y + r.h / 2 };
+    case "right": return { x: r.x + r.w, y: r.y + r.h / 2 };
+  }
+}
+
+/** Which side of a rectangle a point is nearest, by direction from its centre. */
+export function nearestSide(r: Rect, p: Pt): Side {
+  const dx = (p.x - (r.x + r.w / 2)) / (r.w / 2 || 1);
+  const dy = (p.y - (r.y + r.h / 2)) / (r.h / 2 || 1);
+  return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "bottom" : "top";
+}
+
+/** Where an arrow end really is: on its glued element if there is one, else where it was left. */
+export function endPoint(d: Doc, e: End): Pt & { side?: Side } {
+  const target = byId(d, e.to);
+  const r = target && rectOf(target);
+  if (r && e.side) return { ...anchor(r, e.side), side: e.side };
+  return { x: e.x, y: e.y, side: undefined };
+}
+
+const NORMAL: Record<Side, [number, number]> = { top: [0, -1], right: [1, 0], bottom: [0, 1], left: [-1, 0] };
+
+function clean(pts: Pt[]): Pt[] {
+  const out: Pt[] = [];
+  for (const p of pts) {
+    const last = out[out.length - 1];
+    if (last && last.x === p.x && last.y === p.y) continue;
+    const prev = out[out.length - 2];
+    if (last && prev && ((prev.x === last.x && last.x === p.x) || (prev.y === last.y && last.y === p.y))) out.pop();
+    out.push(p);
+  }
+  return out;
+}
+
+/** Right-angled path from a to b. Leaves and arrives square to the sides it is glued to. */
+export function route(a: Pt, sa: Side | undefined, b: Pt, sb: Side | undefined): Pt[] {
+  const dot = (p: Pt, n: [number, number]) => p.x * n[0] + p.y * n[1];
+  const pts: Pt[] = [a];
+  let p = a;
+  let q = b;
+  let tail: Pt | null = null;
+  if (sa && dot({ x: b.x - a.x, y: b.y - a.y }, NORMAL[sa]) <= 0) pts.push((p = { x: a.x + NORMAL[sa][0] * STUB, y: a.y + NORMAL[sa][1] * STUB }));
+  if (sb && dot({ x: a.x - b.x, y: a.y - b.y }, NORMAL[sb]) <= 0) tail = q = { x: b.x + NORMAL[sb][0] * STUB, y: b.y + NORMAL[sb][1] * STUB };
+  const ah = sa ? sa === "left" || sa === "right" : Math.abs(q.x - p.x) >= Math.abs(q.y - p.y);
+  const bh = sb ? sb === "left" || sb === "right" : !ah;
+  if (ah && !bh) pts.push({ x: q.x, y: p.y });
+  else if (!ah && bh) pts.push({ x: p.x, y: q.y });
+  else if (ah) {
+    const mx = Math.round((p.x + q.x) / 2);
+    pts.push({ x: mx, y: p.y }, { x: mx, y: q.y });
+  } else {
+    const my = Math.round((p.y + q.y) / 2);
+    pts.push({ x: p.x, y: my }, { x: q.x, y: my });
+  }
+  if (tail) pts.push(tail);
+  pts.push(b);
+  return clean(pts);
+}
+
+export function arrowPath(d: Doc, a: Arrow): Pt[] {
+  const s = endPoint(d, a.a);
+  const e = endPoint(d, a.b);
+  return route({ x: s.x, y: s.y }, s.side, { x: e.x, y: e.y }, e.side);
+}
+
+/** Midpoint of the longest segment, where an arrow's label sits. */
+export function labelPoint(pts: Pt[]): Pt {
+  let best = { len: -1, p: pts[0] ?? { x: 0, y: 0 } };
+  for (let i = 1; i < pts.length; i++) {
+    const len = Math.abs(pts[i].x - pts[i - 1].x) + Math.abs(pts[i].y - pts[i - 1].y);
+    if (len > best.len) best = { len, p: { x: (pts[i].x + pts[i - 1].x) / 2, y: (pts[i].y + pts[i - 1].y) / 2 } };
+  }
+  return best.p;
+}
+
+export type Measure = (text: string, size: number, bold: boolean) => { w: number; h: number };
+/** A rough text size for places with no DOM (tests, export); the board measures for real. */
+export const estimate: Measure = (text, size, bold) => {
+  const lines = text.split("\n");
+  return { w: Math.max(...lines.map((l) => l.length), 1) * size * (bold ? 0.62 : 0.56), h: lines.length * size * 1.35 };
+};
+
+export function boundsOf(d: Doc, e: El, measure: Measure = estimate): Rect {
+  const r = rectOf(e);
+  if (r) return r;
+  if (e.t === "text") {
+    const m = measure(e.text || " ", TEXT_SIZES[e.size - 1], e.bold);
+    return { x: e.x, y: e.y, w: m.w, h: m.h };
+  }
+  const pts: Pt[] = e.t === "pen" ? e.pts.reduce<Pt[]>((o, n, i, a) => (i % 2 ? o : (o.push({ x: n, y: a[i + 1] }), o)), []) : arrowPath(d, e as Arrow);
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+
+export function contentBounds(d: Doc, ids?: Iterable<string>, measure?: Measure): Rect | null {
+  const want = ids ? new Set(ids) : null;
+  const rs = d.els.filter((e) => !want || want.has(e.id)).map((e) => boundsOf(d, e, measure));
+  if (!rs.length) return null;
+  const x = Math.min(...rs.map((r) => r.x)), y = Math.min(...rs.map((r) => r.y));
+  return { x, y, w: Math.max(...rs.map((r) => r.x + r.w)) - x, h: Math.max(...rs.map((r) => r.y + r.h)) - y };
+}
+
+const hits = (a: Rect, b: Rect) => a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y;
+
+/** Elements touching a rectangle (for marquee selection). */
+export const within = (d: Doc, r: Rect, measure?: Measure): string[] => d.els.filter((e) => hits(boundsOf(d, e, measure), r)).map((e) => e.id);
+
+function distToPath(pts: Pt[], p: Pt): number {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const t = dx || dy ? clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy), 0, 1) : 0;
+    best = Math.min(best, Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)));
+  }
+  return pts.length === 1 ? Math.hypot(p.x - pts[0].x, p.y - pts[0].y) : best;
+}
+
+/** The topmost element under a point; `tol` is the grab distance for thin things (in canvas units). */
+export function hit(d: Doc, p: Pt, tol: number, measure?: Measure): string | null {
+  for (let i = d.els.length - 1; i >= 0; i--) {
+    const e = d.els[i];
+    if (e.t === "arrow") {
+      if (distToPath(arrowPath(d, e), p) <= tol) return e.id;
+    } else if (e.t === "pen") {
+      const pts: Pt[] = [];
+      for (let j = 0; j + 1 < e.pts.length; j += 2) pts.push({ x: e.pts[j], y: e.pts[j + 1] });
+      if (distToPath(pts, p) <= tol) return e.id;
+    } else {
+      const r = boundsOf(d, e, measure);
+      if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) return e.id;
+    }
+  }
+  return null;
+}
+
+/** A side of a gluable element near a point, for snapping an arrow end onto it. */
+export function glue(d: Doc, p: Pt, reach: number, skip?: string): { to: string; side: Side } | null {
+  for (let i = d.els.length - 1; i >= 0; i--) {
+    const e = d.els[i];
+    const r = rectOf(e);
+    if (!r || e.id === skip) continue;
+    if (p.x >= r.x - reach && p.x <= r.x + r.w + reach && p.y >= r.y - reach && p.y <= r.y + r.h + reach) return { to: e.id, side: nearestSide(r, p) };
+  }
+  return null;
+}
+
+/** Ramer–Douglas–Peucker: thin out a pen stroke without changing its shape much. */
+export function simplify(pts: Pt[], eps: number): Pt[] {
+  if (pts.length < 3) return pts;
+  let far = 0, at = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const dd = distToPath([pts[0], pts[pts.length - 1]], pts[i]);
+    if (dd > far) (far = dd), (at = i);
+  }
+  if (far <= eps) return [pts[0], pts[pts.length - 1]];
+  return [...simplify(pts.slice(0, at + 1), eps).slice(0, -1), ...simplify(pts.slice(at), eps)];
+}
+
+// ── the view (pan and zoom)
+
+export function zoomAt(v: View, k: number, px: number, py: number): View {
+  const nk = clamp(k, MIN_K, MAX_K);
+  return { k: nk, x: px - ((px - v.x) * nk) / v.k, y: py - ((py - v.y) * nk) / v.k };
+}
+
+export function fitView(r: Rect | null, vw: number, vh: number, pad = 64, maxK = 1): View {
+  if (!r || !vw || !vh) return { x: vw / 2, y: vh / 2, k: 1 };
+  const k = clamp(Math.min((vw - pad * 2) / Math.max(r.w, 1), (vh - pad * 2) / Math.max(r.h, 1), maxK), MIN_K, MAX_K);
+  return { k, x: vw / 2 - (r.x + r.w / 2) * k, y: vh / 2 - (r.y + r.h / 2) * k };
+}
+
+// ── edits (each returns a new document)
+
+const set = (d: Doc, f: (e: El) => El): Doc => ({ ...d, els: d.els.map(f) });
+
+export const add = (d: Doc, el: El): Doc => (d.els.length >= MAX_ELS ? d : { ...d, els: [...d.els, el] });
+
+export function update<T extends El>(d: Doc, id: string, patch: Partial<T>): Doc {
+  return set(d, (e) => (e.id === id ? ({ ...e, ...patch } as El) : e));
+}
+
+/** Delete elements. Arrows that were glued to them stay, now free where they were. */
+export function remove(d: Doc, ids: Iterable<string>): Doc {
+  const gone = new Set(ids);
+  const before = d;
+  const freed = set(d, (e) => {
+    if (e.t !== "arrow") return e;
+    const free = (end: End): End => (end.to && gone.has(end.to) ? { x: endPoint(before, end).x, y: endPoint(before, end).y } : end);
+    return { ...e, a: free(e.a), b: free(e.b) };
+  });
+  return { ...freed, els: freed.els.filter((e) => !gone.has(e.id)) };
+}
+
+/** Move elements. An arrow moved by itself comes unglued; one moved with its boxes stays glued. */
+export function move(d: Doc, ids: Iterable<string>, dx: number, dy: number): Doc {
+  const mv = new Set(ids);
+  const shift = (end: End): End => {
+    if (end.to && mv.has(end.to)) return end;
+    const p = endPoint(d, end);
+    return { x: p.x + dx, y: p.y + dy };
+  };
+  return set(d, (e) => {
+    if (!mv.has(e.id)) return e;
+    switch (e.t) {
+      case "pen": return { ...e, pts: e.pts.map((n, i) => n + (i % 2 ? dy : dx)) };
+      case "arrow": return { ...e, a: shift(e.a), b: shift(e.b) };
+      default: return { ...e, x: e.x + dx, y: e.y + dy };
+    }
+  });
+}
+
+export function setEnd(d: Doc, id: string, which: "a" | "b", end: End): Doc {
+  return set(d, (e) => (e.id === id && e.t === "arrow" ? { ...e, [which]: end } : e));
+}
+
+/** Copies with new ids; arrows between copied elements stay glued to the copies. */
+export function duplicate(d: Doc, ids: Iterable<string>, newId: () => string, offset = GRID * 2): { doc: Doc; ids: string[] } {
+  const src = new Set(ids);
+  const map = new Map<string, string>();
+  for (const e of d.els) if (src.has(e.id)) map.set(e.id, newId());
+  const copies: El[] = [];
+  for (const e of d.els) {
+    if (!src.has(e.id)) continue;
+    const id = map.get(e.id)!;
+    if (e.t === "arrow") {
+      const end = (n: End): End => (n.to && map.has(n.to) ? { ...n, to: map.get(n.to) } : { x: endPoint(d, n).x + offset, y: endPoint(d, n).y + offset });
+      copies.push({ ...e, id, a: end(e.a), b: end(e.b) });
+    } else if (e.t === "pen") copies.push({ ...e, id, pts: e.pts.map((n) => n + offset) });
+    else copies.push({ ...e, id, x: e.x + offset, y: e.y + offset });
+  }
+  return { doc: { ...d, els: [...d.els, ...copies].slice(0, MAX_ELS) }, ids: copies.map((c) => c.id) };
+}
+
+export function reorder(d: Doc, ids: Iterable<string>, to: "front" | "back"): Doc {
+  const pick = new Set(ids);
+  const a = d.els.filter((e) => pick.has(e.id));
+  const rest = d.els.filter((e) => !pick.has(e.id));
+  return { ...d, els: to === "front" ? [...rest, ...a] : [...a, ...rest] };
+}
+
+// ── words, for search and the status bar
+
+export function textOf(d: Doc): string {
+  const out: string[] = [];
+  for (const e of d.els) {
+    if (e.t === "box") out.push(e.title, e.sub);
+    else if (e.t === "sticky" || e.t === "text") out.push(e.text);
+    else if (e.t === "arrow") out.push(e.label);
+  }
+  return out.filter(Boolean).join("\n");
+}
+
+// ── export
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** A standalone SVG of the drawing (black on white, whatever the theme). */
+export function toSvg(d: Doc, pad = 24): string {
+  const b = contentBounds(d) ?? { x: 0, y: 0, w: 100, h: 60 };
+  const X = b.x - pad, Y = b.y - pad, W = b.w + pad * 2, H = b.h + pad * 2;
+  const f = 'font-family="system-ui, sans-serif"';
+  const parts: string[] = [];
+  const lines = (txt: string, x: number, y: number, size: number, extra = "") =>
+    txt.split("\n").map((l, i) => `<text x="${x}" y="${y + size * 1.3 * (i + 1)}" font-size="${size}" ${f} ${extra}>${esc(l)}</text>`).join("");
+  for (const e of d.els) {
+    if (e.t === "box") {
+      const dark = e.style === "dark";
+      parts.push(`<rect x="${e.x + 3}" y="${e.y + 3}" width="${e.w}" height="${e.h}" fill="${e.style === "dashed" ? "none" : "#000"}"/>`);
+      parts.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="${dark ? "#000" : "#fff"}" stroke="#000" stroke-width="1.5"${e.style === "dashed" ? ' stroke-dasharray="5 4"' : ""}/>`);
+      parts.push(lines(e.title, e.x + 16, e.y + 6, 16, `font-weight="600" fill="${dark ? "#fff" : "#000"}"`));
+      if (e.sub) parts.push(lines(e.sub, e.x + 16, e.y + 30, 12, `fill="${dark ? "#ddd" : "#666"}"`));
+    } else if (e.t === "sticky") {
+      parts.push(`<rect x="${e.x + 3}" y="${e.y + 3}" width="${e.w}" height="${e.h}" fill="#000"/><rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="#fff" stroke="#000" stroke-width="1.5"/>`);
+      parts.push(lines(e.text, e.x + 14, e.y + 6, 15, 'fill="#000"'));
+    } else if (e.t === "text") {
+      parts.push(lines(e.text, e.x, e.y - 2, TEXT_SIZES[e.size - 1], `fill="#000"${e.bold ? ' font-weight="700"' : ""}`));
+    } else if (e.t === "pen") {
+      const p = e.pts.reduce<string[]>((o, n, i) => (i % 2 ? o : (o.push(`${n},${e.pts[i + 1]}`), o)), []);
+      parts.push(`<polyline points="${p.join(" ")}" fill="none" stroke="#000" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`);
+    } else if (e.t === "arrow") {
+      const pts = arrowPath(d, e);
+      parts.push(`<polyline points="${pts.map((p) => `${p.x},${p.y}`).join(" ")}" fill="none" stroke="#000" stroke-width="2"${e.dashed ? ' stroke-dasharray="6 5"' : ""}/>`);
+      if (e.head && pts.length > 1) {
+        const p = pts[pts.length - 1], q = pts[pts.length - 2];
+        const a = Math.atan2(p.y - q.y, p.x - q.x);
+        const tip = (da: number) => `${p.x - 10 * Math.cos(a + da)},${p.y - 10 * Math.sin(a + da)}`;
+        parts.push(`<polygon points="${p.x},${p.y} ${tip(0.45)} ${tip(-0.45)}" fill="#000"/>`);
+      }
+      if (e.label) {
+        const m = labelPoint(pts);
+        parts.push(`<text x="${m.x}" y="${m.y + 4}" font-size="12" text-anchor="middle" font-family="ui-monospace, monospace" paint-order="stroke" stroke="#fff" stroke-width="8">${esc(e.label)}</text>`);
+      }
+    } else if (e.t === "image") {
+      parts.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" href="${esc(e.src)}"/>`);
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${X} ${Y} ${W} ${H}" width="${W}" height="${H}"><rect x="${X}" y="${Y}" width="${W}" height="${H}" fill="#fff"/>${parts.join("")}</svg>`;
+}

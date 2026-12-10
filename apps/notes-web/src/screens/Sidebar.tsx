@@ -3,13 +3,13 @@ import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { Icon, type IconName } from "../icons";
 import { TYPE_FOLDER, TYPE_PAGE, dragHas } from "../notes/dnd";
 import type { useNotes } from "../notes/store";
-import { plainText } from "../notes/text";
+import { isCanvas, searchText } from "../notes/page";
 import { canMoveFolder, childFolders, childPages, pathOf, subtree, type Folder } from "../notes/tree";
 import type { Entry, Page } from "../notes/types";
 import { Logo } from "../ui";
 
 type Notes = ReturnType<typeof useNotes>;
-type Creating = { parent: string | null; kind: "page" | "folder" };
+type Creating = { parent: string | null; kind: "page" | "canvas" | "folder" };
 type Drag = { kind: "page" | "folder"; id: string };
 const ROOT = "\u0000root";
 
@@ -125,6 +125,7 @@ export function Sidebar({
     const title = name.trim();
     if (!c || !title) return;
     if (c.kind === "folder") expand(notes.createNotebook(title, c.parent));
+    else if (c.kind === "canvas") onOpen(notes.createCanvas(c.parent ?? "", title));
     else onOpen(notes.createPage(c.parent ?? "", title));
   }
 
@@ -199,13 +200,14 @@ export function Sidebar({
     "sep",
     { label: "Rename", icon: "edit", hint: "F2", onSelect: () => setRenaming(p.id) },
     { label: "Duplicate", icon: "copy", onSelect: () => { const id = notes.duplicatePage(p.id); if (id) onOpen(id); } },
-    { label: "Export as markdown", icon: "download", onSelect: () => onExportPage(p) },
+    { label: isCanvas(p.data) ? "Export as SVG" : "Export as markdown", icon: "download", onSelect: () => onExportPage(p) },
     "sep",
     { label: "Delete", icon: "trash", hint: "Del", onSelect: () => void removePage(p) },
   ];
 
   const folderMenu = (f: Folder): MenuItem[] => [
     { label: "New page", icon: "file-plus", onSelect: () => startCreate(f.id, "page") },
+    { label: "New drawing", icon: "canvas", onSelect: () => startCreate(f.id, "canvas") },
     { label: "New folder", icon: "folder-plus", onSelect: () => startCreate(f.id, "folder") },
     "sep",
     { label: "Rename", icon: "edit", hint: "F2", onSelect: () => setRenaming(f.id) },
@@ -215,6 +217,7 @@ export function Sidebar({
 
   const rootMenu: MenuItem[] = [
     { label: "New page", icon: "file-plus", onSelect: () => startCreate(null, "page") },
+    { label: "New drawing", icon: "canvas", onSelect: () => startCreate(null, "canvas") },
     { label: "New folder", icon: "folder-plus", onSelect: () => startCreate(null, "folder") },
   ];
 
@@ -235,7 +238,7 @@ export function Sidebar({
       return (
         <InlineInput
           key={p.id}
-          icon="file"
+          icon={isCanvas(p.data) ? "canvas" : "file"}
           depth={depth}
           label="Page name"
           initial={p.data.title}
@@ -266,7 +269,7 @@ export function Sidebar({
           style={pad(depth)}
           className={`flex h-7 w-full cursor-grab items-center gap-2 pr-2 text-left text-[13.5px] active:cursor-grabbing ${drag?.id === p.id ? "opacity-40" : ""} ${active ? "bg-ink text-paper" : "hover:bg-hair/50"}`}
         >
-          <Icon name="file" />
+          <Icon name={isCanvas(p.data) ? "canvas" : "file"} />
           <span className="truncate">{p.data.title || <span className={active ? "opacity-60" : "text-muted"}>Untitled</span>}</span>
         </button>
       </li>
@@ -330,9 +333,9 @@ export function Sidebar({
       <>
         {creating && creating.parent === parent && (
           <InlineInput
-            icon={creating.kind === "folder" ? "folder" : "file"}
+            icon={creating.kind === "folder" ? "folder" : creating.kind === "canvas" ? "canvas" : "file"}
             depth={depth}
-            label={creating.kind === "folder" ? "New folder name" : "New page name"}
+            label={creating.kind === "folder" ? "New folder name" : creating.kind === "canvas" ? "New drawing name" : "New page name"}
             onSubmit={commitCreate}
             onCancel={() => setCreating(null)}
           />
@@ -351,7 +354,7 @@ export function Sidebar({
     return pages
       .map((p) => {
         const inTitle = p.data.title.toLowerCase().includes(q);
-        const text = plainText(p.data.body);
+        const text = searchText(p.data);
         const at = text.toLowerCase().indexOf(q);
         if (!inTitle && at === -1) return null;
         const from = Math.max(0, at - 30);
@@ -371,6 +374,7 @@ export function Sidebar({
         <Logo tagClass="hidden @[300px]:inline" />
         <span className="flex shrink-0">
           <IconBtn icon="file-plus" label="New page" onClick={() => startCreate(null, "page")} />
+          <IconBtn icon="canvas" label="New drawing" onClick={() => startCreate(null, "canvas")} />
           <IconBtn icon="folder-plus" label="New folder" onClick={() => startCreate(null, "folder")} />
           <IconBtn icon="sidebar" label="Hide the sidebar (Alt B)" onClick={onCollapse} />
         </span>
@@ -401,7 +405,7 @@ export function Sidebar({
                   }}
                   className="flex w-full items-start gap-2 px-2 py-1.5 text-left hover:bg-hair/50"
                 >
-                  <Icon name="file" className="mt-0.5" />
+                  <Icon name={isCanvas(p.data) ? "canvas" : "file"} className="mt-0.5" />
                   <span className="min-w-0">
                     <span className="block truncate text-[13.5px] font-medium">{p.data.title || "Untitled"}</span>
                     <span className="block truncate text-[12px] text-muted">{snippet || where}</span>

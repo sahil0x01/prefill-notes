@@ -13,7 +13,10 @@ export type Page = {
   type: "page";
   notebook: string;
   title: string;
+  /** The text (markdown), or for a canvas the drawing as JSON. */
   body: string;
+  /** Absent for text pages. */
+  kind?: "canvas";
   created: number;
   updated: number;
 };
