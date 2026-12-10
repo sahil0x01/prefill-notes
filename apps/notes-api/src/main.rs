@@ -3,6 +3,7 @@
 
 mod account;
 mod auth;
+mod billing;
 mod mail;
 mod recovery;
 mod records;
@@ -77,6 +78,8 @@ pub struct AppState {
     pub mail: Arc<mail::Mailer>,
     /// Public address of the app, used to build links in emails. No trailing slash.
     pub app_url: Arc<str>,
+    /// None until Polar is configured.
+    pub billing: Option<Arc<billing::Billing>>,
 }
 
 /// Schema names are interpolated into `CREATE SCHEMA`, so only allow plain identifiers.
@@ -126,6 +129,11 @@ fn router(state: AppState) -> Router {
         .route("/api/auth/recover/finish", post(recovery::finish))
         .route("/api/account/password", post(account::change_password))
         .route("/api/account/recovery-key", post(account::rotate_recovery_key))
+        .route("/api/account/delete", post(account::delete_account))
+        .route("/api/billing", get(billing::info))
+        .route("/api/billing/checkout", post(billing::checkout))
+        .route("/api/billing/portal", post(billing::portal))
+        .route("/api/billing/webhook", post(billing::webhook))
         .route("/api/records", get(records::list))
         .route(
             "/api/records/{id}",
@@ -160,7 +168,12 @@ fn mail_config(require_verification: bool) -> anyhow::Result<(mail::Mailer, Stri
         "APP_URL must be the public address of the app, e.g. https://app.notes.prefill.here"
     );
     let smtp_url = std::env::var("SMTP_URL").unwrap_or_default();
-    let mailer = if !smtp_url.is_empty() {
+    let resend_key = std::env::var("RESEND_API_KEY").unwrap_or_default();
+    let mailer = if !resend_key.is_empty() {
+        let from = std::env::var("MAIL_FROM").unwrap_or_default();
+        anyhow::ensure!(!from.is_empty(), "MAIL_FROM is required with RESEND_API_KEY, e.g. `prefill Notes <no-reply@example.com>`");
+        mail::Mailer::resend(&resend_key, &from)?
+    } else if !smtp_url.is_empty() {
         let from = std::env::var("MAIL_FROM").unwrap_or_default();
         anyhow::ensure!(!from.is_empty(), "MAIL_FROM is required with SMTP_URL, e.g. `prefill Notes <no-reply@example.com>`");
         mail::Mailer::smtp(&smtp_url, &from)?
@@ -169,7 +182,7 @@ fn mail_config(require_verification: bool) -> anyhow::Result<(mail::Mailer, Stri
         mail::Mailer::Log
     } else {
         anyhow::bail!(
-            "email verification is on but no mail is configured. Set SMTP_URL and MAIL_FROM, \
+            "email verification is on but no mail is configured. Set RESEND_API_KEY (or SMTP_URL) and MAIL_FROM, \
              or LOG_EMAILS=true for local dev, or REQUIRE_EMAIL_VERIFICATION=false"
         );
     };
@@ -235,6 +248,7 @@ async fn main() -> anyhow::Result<()> {
         require_verification,
         mail: Arc::new(mail),
         app_url: app_url.into(),
+        billing: billing::Billing::from_env()?.map(Arc::new),
     };
     if require_verification {
         let db = state.db.clone();

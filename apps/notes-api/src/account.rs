@@ -27,7 +27,7 @@ pub struct RotateRecoveryKeyRequest {
 }
 
 /// Confirm the signed-in user knows their current password.
-async fn confirm_password(user: &auth::UserRow, current_auth_key: &str) -> Result<(), ApiError> {
+pub(crate) async fn confirm_password(user: &auth::UserRow, current_auth_key: &str) -> Result<(), ApiError> {
     let key = b64_decode(current_auth_key, 32..=32).ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_request"))?;
     if auth::argon_matches(key, user.auth_salt.clone(), user.auth_hash.clone()).await? {
         Ok(())
@@ -114,4 +114,36 @@ pub async fn rotate_recovery_key(
     tracing::info!(user = %user.id, "recovery key replaced");
     auth::notify(&state, &user.email, "The recovery key for your prefill Notes account was replaced");
     Ok(Json(Done { ok: true }))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteAccountRequest {
+    current_auth_key: String,
+}
+
+/// Delete the account and everything in it. Asks for the password again, ends any paid
+/// subscription first so nobody is billed for an account that no longer exists, and relies on
+/// the foreign keys to remove sessions and records with the user.
+pub async fn delete_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<DeleteAccountRequest>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let user = auth::session_user(&state, &headers).await?;
+    if !state.limits.account.allow(&user.id.to_string()) {
+        return Err(ApiError::RATE_LIMITED);
+    }
+    confirm_password(&user, &req.current_auth_key).await?;
+    crate::billing::cancel_for_deletion(&state, user.id).await?;
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user.id)
+        .execute(&state.db)
+        .await
+        .map_err(auth::db_error)?;
+    tracing::info!(user = %user.id, "account deleted");
+    auth::notify(&state, &user.email, "Your prefill Notes account and everything in it were deleted");
+    let mut res = Json(Done { ok: true }).into_response();
+    res.headers_mut().insert(axum::http::header::SET_COOKIE, auth::session_cookie("", 0, state.cookie_secure));
+    Ok(res)
 }

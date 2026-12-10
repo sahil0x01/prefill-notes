@@ -584,6 +584,11 @@ pub(crate) fn parse_wrapped(text: &str) -> Option<Vec<u8>> {
     b64_decode(text, WRAPPED_KEY_LEN..=WRAPPED_KEY_LEN)
 }
 
+/// The plan id of a loaded user.
+pub(crate) fn plan_id_of(u: &UserRow) -> &str {
+    &u.plan_id
+}
+
 /// Email the account owner about a security-relevant change, in the background.
 pub(crate) fn notify(state: &AppState, email: &str, what: &str) {
     let (subject, body) = crate::mail::security_notice_email(what);

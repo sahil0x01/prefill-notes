@@ -38,6 +38,13 @@ async function call<T>(path: string, body?: unknown, method?: "PUT" | "DELETE"):
 export type RemoteRecord = { id: string; version: number; seq: number; deleted: boolean; ciphertext: string };
 export type Written = { version: number; seq: number; storage_used_bytes: number };
 
+export type PlanInfo = { id: string; name: string; storage_limit_bytes: number; price_monthly_cents: number; price_yearly_cents: number };
+export type Billing = {
+  enabled: boolean;
+  plans: PlanInfo[];
+  current: { plan_id: string; interval: "month" | "year" | null; status: string | null; renews_at: string | null; cancels: boolean; can_manage: boolean; subscribed: boolean };
+};
+
 export const api = {
   /** The signed-in account, or null when there is no session. */
   async me(): Promise<Me | null> {
@@ -82,6 +89,10 @@ export const api = {
   putRecord: (id: string, baseVersion: number, ciphertext: string) =>
     call<Written>(`/api/records/${id}`, { base_version: baseVersion, ciphertext }, "PUT"),
   deleteRecord: (id: string, baseVersion: number) => call<Written>(`/api/records/${id}?base_version=${baseVersion}`, {}, "DELETE"),
+  billing: () => call<Billing>("/api/billing"),
+  checkout: (plan: string, interval: "month" | "year") => call<{ url: string }>("/api/billing/checkout", { plan, interval }),
+  billingPortal: () => call<{ url: string }>("/api/billing/portal", {}),
+  deleteAccount: (currentAuthKey: string) => call<{ ok: true }>("/api/account/delete", { current_auth_key: currentAuthKey }),
   verifyEmail: (token: string) => call<{ ok: true }>("/api/auth/verify-email", { token }),
   resendVerification: () => call<{ ok: true }>("/api/auth/resend-verification", {}),
 };
@@ -97,6 +108,10 @@ const MESSAGES: Record<string, string> = {
   version_conflict: "This changed somewhere else.",
   invalid_recovery: "That email and recovery key don't match.",
   unauthorized: "You need to log in first.",
+  billing_unavailable: "Paid plans aren't open yet.",
+  billing_error: "The payment service didn't answer. Try again in a moment.",
+  already_subscribed: "You already have a plan. Use Manage billing to change it.",
+  no_subscription: "There's no billing account to manage yet.",
   network: "Couldn't reach the server. Check your connection.",
 };
 

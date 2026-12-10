@@ -13,6 +13,12 @@ pub enum Mailer {
         transport: Box<AsyncSmtpTransport<Tokio1Executor>>,
         from: Mailbox,
     },
+    /// Resend's HTTP API: one request per message, no SMTP connection to keep alive.
+    Resend {
+        http: reqwest::Client,
+        key: String,
+        from: String,
+    },
     /// Writes the message to the log instead of sending it. Development only:
     /// the log then contains working verification links.
     Log,
@@ -30,6 +36,13 @@ impl Mailer {
         Ok(Self::Smtp { transport: Box::new(transport), from })
     }
 
+    /// `from` like `prefill Notes <no-reply@example.com>`; the domain must be verified in Resend.
+    pub fn resend(key: &str, from: &str) -> anyhow::Result<Self> {
+        from.parse::<Mailbox>()
+            .map_err(|e| anyhow::anyhow!("MAIL_FROM must look like `prefill Notes <no-reply@example.com>`: {e}"))?;
+        Ok(Self::Resend { http: reqwest::Client::new(), key: key.to_owned(), from: from.to_owned() })
+    }
+
     pub async fn send(&self, to: &str, subject: &str, body: String) -> anyhow::Result<()> {
         match self {
             Self::Smtp { transport, from } => {
@@ -39,6 +52,19 @@ impl Mailer {
                     .subject(subject)
                     .body(body)?;
                 transport.send(message).await?;
+                Ok(())
+            }
+            Self::Resend { http, key, from } => {
+                let res = http
+                    .post("https://api.resend.com/emails")
+                    .bearer_auth(key)
+                    .json(&serde_json::json!({ "from": from, "to": [to], "subject": subject, "text": body }))
+                    .send()
+                    .await?;
+                if !res.status().is_success() {
+                    let status = res.status();
+                    anyhow::bail!("Resend refused the message ({status}): {}", res.text().await.unwrap_or_default());
+                }
                 Ok(())
             }
             Self::Log => {

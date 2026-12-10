@@ -231,6 +231,15 @@ export class Vault {
     return out;
   }
 
+  /** Prove the password is right: the auth key the server expects, or null when it is wrong. */
+  async authKeyFor(current: string, kdf: Kdf, wrappedAccountKey: string): Promise<string | null> {
+    await sodium.ready;
+    const { authKey, accountKey } = this.#openWithPassword(current, kdf, wrappedAccountKey);
+    if (!accountKey) return null;
+    sodium.memzero(accountKey);
+    return enc(authKey);
+  }
+
   /** Make a new recovery key (for a lost one). The old one stops working once the server has the new one. */
   async newRecoveryKey(current: string, kdf: Kdf, wrappedAccountKey: string): Promise<RecoveryKeyChange | null> {
     await sodium.ready;
