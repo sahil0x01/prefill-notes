@@ -107,14 +107,27 @@ the ciphertext bytes, checked under a row lock so two writes can't both squeeze 
 limit; shrinking and deleting are always allowed, even when full. Deleted records keep a row
 (so other devices hear about it) but drop their bytes.
 
-**The editor.** Pages are markdown: headings, bold, italic, strike, code and fenced code,
-links, bullet / numbered / task lists, quotes and rules. A Write / Read switch toggles
-between the text and the rendered page; ticking a task in Read writes back into the text.
-Shortcuts: Ctrl/⌘ B, I, E (code) and K (link); Enter continues a list and ends it on an empty
-item; Tab / Shift+Tab nest a list line. The renderer builds React elements directly (no HTML
-strings), so a note can't inject markup, and only `http`, `https` and `mailto` links are
-live. Search runs in the browser over the decrypted notes, so the server never sees a query.
-A page can be moved between notebooks from its header.
+**The editor.** A TipTap rich text editor. The stored format is still plain markdown, so
+pages stay portable and old pages open unchanged: headings, bold, italic, strike, code and
+code blocks, links, bullet / numbered / task lists, quotes and rules, from a toolbar, the
+usual shortcuts, or markdown typed inline. Only `http`, `https` and `mailto` links are live,
+and pasted or typed HTML is cut down to what the editor's schema allows. A change that
+arrives from another device replaces the open page. Search runs in the browser over the
+decrypted notes, so the server never sees a query. Drag a page onto a notebook in the
+sidebar to move it. Export downloads a page, or everything, as markdown, built in the
+browser.
+
+**Status bar.** Like nvim, the bottom line carries everything that is state rather than
+content: save state (SAVED / SAVING / OFFLINE / ERROR), notebook › page, word count, page
+export and delete, storage, theme, account and log out. The top of the page stays empty.
+
+**Themes.** Auto (follows the system), Paper, Sepia, Dark, Nord and Terminal. A theme only
+swaps five colour variables in `styles.css` (`html[data-theme=…]`), so add one by adding a
+block there and an entry in `src/theme.ts`. The choice is kept in `localStorage`.
+
+**Loading.** Every wait uses one animation, a dither that pulses and drifts in the current
+text colour: `<Loading/>` for whole screens, `<Dither/>` for small marks, and `busy` on
+`<Button>`. Reach for those rather than writing a new spinner.
 
 **Recovery and password changes.** Nothing a person owns is encrypted with the password
 directly, so neither needs a re-encryption: the account key is just wrapped again.

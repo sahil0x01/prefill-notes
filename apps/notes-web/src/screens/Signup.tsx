@@ -98,7 +98,7 @@ export function Signup({ onDone, goLogin }: { onDone: (me: Me) => void; goLogin:
         />
         <Field label="Confirm password" type="password" name="confirm-password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         <div aria-live="polite">{error && <FormError>{error}</FormError>}</div>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" busy={busy}>
           {busy ? "Making your keys…" : "Continue"}
         </Button>
       </form>

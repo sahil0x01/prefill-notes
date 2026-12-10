@@ -50,7 +50,7 @@ export function Unlock({ me, onDone, onLogout }: { me: Me; onDone: () => void; o
         <input type="text" name="email" autoComplete="username" value={me.user.email} readOnly hidden />
         <Field label="Password" type="password" name="password" autoComplete="current-password" required autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
         <div aria-live="polite">{error && <FormError>{error}</FormError>}</div>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" busy={busy}>
           {busy ? "Unlocking…" : "Unlock"}
         </Button>
       </form>

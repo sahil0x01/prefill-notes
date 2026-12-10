@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
-import { AuthPage, Button, FormError } from "../ui";
+import { AuthPage, Button, Dither, FormError } from "../ui";
 
 type Status = "checking" | "done" | { error: string };
 
@@ -39,7 +39,10 @@ export function VerifyLink() {
   if (status === "checking") {
     return (
       <AuthPage title="Verifying your email…">
-        <p className="text-[14px] text-muted">One moment.</p>
+        <div className="flex items-center gap-3 text-[14px] text-muted">
+          <Dither className="size-5" />
+          <span>One moment.</span>
+        </div>
       </AuthPage>
     );
   }

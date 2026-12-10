@@ -115,7 +115,7 @@ export function Recover({ onDone, goLogin }: { onDone: (me: Me) => void; goLogin
         <Field label="New password" type="password" name="new-password" autoComplete="new-password" required minLength={MIN_PASSWORD} value={password} onChange={(e) => setPassword(e.target.value)} hint={`${MIN_PASSWORD}+ characters.`} />
         <Field label="Confirm new password" type="password" name="confirm-password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         <div aria-live="polite">{error && <FormError>{error}</FormError>}</div>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" busy={busy}>
           {busy ? "Checking…" : "Continue"}
         </Button>
       </form>

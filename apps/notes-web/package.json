@@ -6,11 +6,17 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --test src/crypto/vault.test.ts src/notes/editing.test.ts"
+    "test": "node --test src/crypto/vault.test.ts src/notes/text.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
     "@fontsource-variable/geist-mono": "^5.3.1",
+    "@tiptap/extension-list": "^3.35.2",
+    "@tiptap/extensions": "^3.35.2",
+    "@tiptap/markdown": "^3.35.2",
+    "@tiptap/pm": "^3.35.2",
+    "@tiptap/react": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
     "comlink": "^4.4.2",
     "libsodium-wrappers-sumo": "0.7.15",
     "react": "^19.3.1",

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Me } from "./api";
 import { vault } from "./crypto/client";
 import { Login } from "./screens/Login";
+import { Loading } from "./ui";
 import { Recover } from "./screens/Recover";
 import { Security } from "./screens/Security";
 import { Shell } from "./screens/Shell";
@@ -67,7 +68,7 @@ function Main() {
 
   switch (state.kind) {
     case "loading":
-      return <main className="grid min-h-dvh place-items-center text-[14px] text-muted">Loading…</main>;
+      return <Loading label="Loading" />;
     case "error":
       return (
         <main className="grid min-h-dvh place-items-center px-4 text-center text-[14.5px]">

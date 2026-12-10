@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
+import { THEMES, setTheme, useTheme, type ThemeId } from "../theme";
 import type { Me } from "../api";
-import { useNotes } from "../notes/store";
+import { useNotes, type SaveState } from "../notes/store";
 import type { Entry, Notebook, Page } from "../notes/types";
-import { Logo } from "../ui";
+import { Dither, Loading, Logo } from "../ui";
+import { plainText, download, fileName, wordCount } from "../notes/text";
 import { Editor } from "./Editor";
 
 const MB = 1024 * 1024;
@@ -15,8 +17,8 @@ function formatBytes(n: number): string {
 }
 
 /** Storage as a segmented pixel bar. */
-function StorageBar({ used, limit }: { used: number; limit: number }) {
-  const SEGMENTS = 20;
+function StorageBar({ used, limit, segments = 20 }: { used: number; limit: number; segments?: number }) {
+  const SEGMENTS = segments;
   const filled = used <= 0 ? 0 : Math.max(1, Math.round((used / limit) * SEGMENTS));
   return (
     <div
@@ -33,6 +35,22 @@ function StorageBar({ used, limit }: { used: number; limit: number }) {
       ))}
     </div>
   );
+}
+
+const SAVE_WORD: Record<SaveState["kind"], string> = { saved: "SAVED", saving: "SAVING", offline: "OFFLINE", error: "ERROR" };
+
+/** One clickable cell of the status bar. */
+function Cell({ onClick, children, title }: { onClick: () => void; children: React.ReactNode; title?: string }) {
+  return (
+    <button onClick={onClick} title={title} className="flex h-full items-center px-2.5 hover:bg-ink hover:text-paper">
+      {children}
+    </button>
+  );
+}
+
+/** A quiet, non-clickable cell. */
+function Info({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  return <span className={`flex h-full items-center px-2.5 text-muted ${className}`}>{children}</span>;
 }
 
 /** Each notebook gets a dither pattern for a cover swatch. */
@@ -54,7 +72,11 @@ export function Shell({
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [naming, setNaming] = useState(false);
   const [query, setQuery] = useState("");
+  /** The page being dragged, and the notebook it is currently over. */
+  const [drag, setDrag] = useState<{ id: string; from: string } | null>(null);
+  const [over, setOver] = useState<string | null>(null);
   const { plan } = me;
+  const theme = useTheme();
 
   const pagesByNotebook = useMemo(() => {
     const map = new Map<string, Entry<Page>[]>();
@@ -75,10 +97,11 @@ export function Shell({
     return notes.pages
       .map((p) => {
         const inTitle = p.data.title.toLowerCase().includes(q);
-        const at = p.data.body.toLowerCase().indexOf(q);
+        const text = plainText(p.data.body);
+        const at = text.toLowerCase().indexOf(q);
         if (!inTitle && at === -1) return null;
         const from = Math.max(0, at - 30);
-        const snippet = at === -1 ? "" : (from > 0 ? "…" : "") + p.data.body.slice(from, at + q.length + 50).replace(/\s+/g, " ");
+        const snippet = at === -1 ? "" : (from > 0 ? "…" : "") + text.slice(from, at + q.length + 50);
         return { page: p, snippet, notebook: names.get(p.data.notebook) ?? "Unfiled", rank: inTitle ? 0 : 1 };
       })
       .filter((r): r is NonNullable<typeof r> => r !== null)
@@ -90,6 +113,15 @@ export function Shell({
     setOpen((o) => new Set(o).add(id));
     setSelected(notes.createPage(id));
     setNaming(false);
+  }
+
+  function dropOn(notebook: string) {
+    if (drag && drag.from !== notebook) {
+      notes.editPage(drag.id, { notebook });
+      setOpen((o) => new Set(o).add(notebook));
+    }
+    setDrag(null);
+    setOver(null);
   }
 
   function addPage(notebook: string) {
@@ -105,6 +137,20 @@ export function Shell({
     await notes.remove([...pages.map((p) => p.id), nb.id]);
   }
 
+  /** Everything as one markdown file, grouped by notebook. Built in the browser; nothing is uploaded. */
+  function exportAll() {
+    const out: string[] = [];
+    for (const nb of notes.notebooks) {
+      out.push(`# ${nb.data.name}\n`);
+      for (const p of pagesByNotebook.get(nb.id) ?? []) out.push(`## ${p.data.title || "Untitled"}\n\n${p.data.body}\n`);
+    }
+    if (orphans.length) {
+      out.push("# Unfiled\n");
+      for (const p of orphans) out.push(`## ${p.data.title || "Untitled"}\n\n${p.data.body}\n`);
+    }
+    download(`${fileName("prefill Notes export")}.md`, out.join("\n"));
+  }
+
   async function removePage(p: Entry<Page>) {
     if (!confirm(`Delete “${p.data.title || "Untitled"}”? This can't be undone.`)) return;
     setSelected(null);
@@ -112,7 +158,7 @@ export function Shell({
   }
 
   if (notes.status === "loading") {
-    return <main className="grid min-h-dvh place-items-center text-[14px] text-muted">Decrypting your notes…</main>;
+    return <Loading label="Decrypting your notes" />;
   }
   if (notes.status === "error") {
     return (
@@ -128,8 +174,9 @@ export function Shell({
   }
 
   return (
-    <div className="grid min-h-dvh md:grid-cols-[272px_1fr]">
-      <aside className="flex flex-col border-b border-hair bg-side md:sticky md:top-0 md:h-dvh md:border-r md:border-b-0">
+    <div className="flex h-dvh flex-col">
+     <div className="grid min-h-0 flex-1 overflow-y-auto md:grid-cols-[272px_1fr] md:overflow-hidden">
+      <aside className="flex max-h-[45dvh] flex-col border-b border-hair bg-side md:max-h-none md:min-h-0 md:border-r md:border-b-0">
         <div className="flex h-14 shrink-0 items-center px-4">
           <Logo />
         </div>
@@ -189,7 +236,23 @@ export function Shell({
               const pages = pagesByNotebook.get(nb.id) ?? [];
               const isOpen = open.has(nb.id);
               return (
-                <li key={nb.id}>
+                <li
+                  key={nb.id}
+                  onDragOver={(e) => {
+                    if (!drag || drag.from === nb.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    setOver(nb.id);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === nb.id ? null : o));
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    dropOn(nb.id);
+                  }}
+                  className={over === nb.id ? "bg-hair/70 outline-2 -outline-offset-2 outline-ink outline-dashed" : ""}
+                >
                   <div className="group flex items-center gap-1 pr-1 hover:bg-hair/40">
                     <button
                       aria-expanded={isOpen}
@@ -228,7 +291,7 @@ export function Shell({
                     <ul className="mb-1 ml-[22px] border-l border-hair">
                       {pages.length === 0 && <li className="px-3 py-1 text-[12.5px] text-muted">Empty</li>}
                       {pages.map((p) => (
-                        <PageRow key={p.id} page={p} active={p.id === selected} onSelect={() => setSelected(p.id)} />
+                        <PageRow key={p.id} page={p} active={p.id === selected} dragging={drag?.id === p.id} onSelect={() => setSelected(p.id)} onDragStart={() => setDrag({ id: p.id, from: nb.id })} onDragEnd={() => { setDrag(null); setOver(null); }} />
                       ))}
                     </ul>
                   )}
@@ -242,49 +305,20 @@ export function Shell({
               <p className="px-2 pb-1 text-[12px] text-muted">Unfiled</p>
               <ul className="ml-[22px] border-l border-hair">
                 {orphans.map((p) => (
-                  <PageRow key={p.id} page={p} active={p.id === selected} onSelect={() => setSelected(p.id)} />
+                  <PageRow key={p.id} page={p} active={p.id === selected} dragging={drag?.id === p.id} onSelect={() => setSelected(p.id)} onDragStart={() => setDrag({ id: p.id, from: p.data.notebook })} onDragEnd={() => { setDrag(null); setOver(null); }} />
                 ))}
               </ul>
             </div>
           )}
         </nav>
 
-        <div className="shrink-0 border-t border-hair px-4 py-3">
-          <div className="flex items-baseline justify-between text-[12px]">
-            <span className="font-medium">{plan.name} plan</span>
-            <span className="font-mono text-muted">
-              {formatBytes(plan.storage_used_bytes)} / {formatBytes(plan.storage_limit_bytes)}
-            </span>
-          </div>
-          <div className="mt-2">
-            <StorageBar used={plan.storage_used_bytes} limit={plan.storage_limit_bytes} />
-          </div>
-          {!me.user.recovery_key_set && (
-            <button onClick={onOpenSecurity} className="mt-3 block text-left text-[12.5px] leading-[1.45] underline decoration-ink decoration-2 underline-offset-4">
-              You have no recovery key. Make one.
-            </button>
-          )}
-          <div className="mt-3 flex items-center justify-between text-[12.5px]">
-            <span className="min-w-0 truncate text-muted" title={me.user.email}>
-              {me.user.email}
-            </span>
-            <span className="flex shrink-0 gap-3 pl-3">
-              <button onClick={onOpenSecurity} className="font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
-                Security
-              </button>
-              <button onClick={onLogout} className="font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
-                Log out
-              </button>
-            </span>
-          </div>
-        </div>
       </aside>
 
-      <main className="min-w-0">
+      <main className="min-w-0 md:min-h-0 md:overflow-y-auto">
         {page ? (
-          <Editor key={page.id} page={page} notebooks={notes.notebooks} save={notes.save} onChange={(patch) => notes.editPage(page.id, patch)} onDelete={() => removePage(page)} />
+          <Editor key={page.id} page={page} onChange={(patch) => notes.editPage(page.id, patch)} />
         ) : (
-          <div className="grid min-h-[50dvh] place-items-center px-6 text-center md:min-h-dvh">
+          <div className="grid min-h-[50dvh] place-items-center px-6 text-center md:h-full">
             <div className="max-w-[360px]">
               <p className="text-[20px] font-semibold tracking-tight">{notes.notebooks.length ? "Pick a page" : "Make your first notebook"}</p>
               <p className="mt-2 text-[14.5px] leading-[1.6] text-muted">
@@ -301,6 +335,77 @@ export function Shell({
           </div>
         )}
       </main>
+     </div>
+
+      <footer className="flex h-8 shrink-0 items-stretch overflow-hidden border-t border-hair bg-side font-mono text-[12px] whitespace-nowrap [&>*]:shrink-0 [&>.crumb]:shrink">
+        <span
+          role="status"
+          aria-live="polite"
+          title="Everything is encrypted in this browser before it is saved"
+          className="flex items-center bg-ink px-3 font-semibold tracking-wide text-paper"
+        >
+          {notes.save.kind === "saving" && <Dither className="mr-2 size-3 [--px:1.5px]" />}
+          {SAVE_WORD[notes.save.kind]}
+        </span>
+        {notes.save.kind === "error" && <Info className="text-ink">{notes.save.message}</Info>}
+
+        {page ? (
+          <>
+            <Info className="crumb min-w-0 max-w-[44ch]">
+              <span className="truncate">
+                {notes.notebooks.find((n) => n.id === page.data.notebook)?.data.name ?? "Unfiled"} › <span className="text-ink">{page.data.title || "Untitled"}</span>
+              </span>
+            </Info>
+            <Info>{wordCount(page.data.body).toLocaleString()} words</Info>
+            <Cell onClick={() => download(`${fileName(page.data.title)}.md`, `# ${page.data.title || "Untitled"}\n\n${page.data.body}\n`)} title="Download this page as markdown">
+              export page
+            </Cell>
+            <Cell onClick={() => removePage(page)}>delete</Cell>
+          </>
+        ) : (
+          <Info>
+            {notes.notebooks.length} notebook{notes.notebooks.length === 1 ? "" : "s"} · {notes.pages.length} page{notes.pages.length === 1 ? "" : "s"}
+          </Info>
+        )}
+
+        <span className="!shrink min-w-0 flex-1" />
+
+        {!me.user.recovery_key_set && (
+          <Cell onClick={onOpenSecurity} title="Without a recovery key, a forgotten password means lost notes">
+            <span className="font-semibold text-ink">no recovery key ▸ make one</span>
+          </Cell>
+        )}
+        <Cell onClick={exportAll} title="Download everything as one markdown file">
+          export all
+        </Cell>
+        <span className="flex h-full items-center gap-2 px-2.5 text-muted" title={`${plan.name} plan`}>
+          <span>{plan.name.toLowerCase()}</span>
+          <span className="w-16">
+            <StorageBar used={plan.storage_used_bytes} limit={plan.storage_limit_bytes} segments={10} />
+          </span>
+          <span className="text-ink">
+            {formatBytes(plan.storage_used_bytes)} / {formatBytes(plan.storage_limit_bytes)}
+          </span>
+        </span>
+        <label className="flex items-center gap-1.5 px-2.5 text-muted">
+          <span>theme</span>
+          <select
+            value={theme}
+            onChange={(e) => setTheme(e.target.value as ThemeId)}
+            aria-label="Theme"
+            className="cursor-pointer bg-transparent text-ink outline-none"
+          >
+            {THEMES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Info className="hidden max-w-[28ch] truncate xl:flex">{me.user.email}</Info>
+        <Cell onClick={onOpenSecurity}>security</Cell>
+        <Cell onClick={onLogout}>log out</Cell>
+      </footer>
     </div>
   );
 }
@@ -313,13 +418,35 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
   );
 }
 
-function PageRow({ page, active, onSelect }: { page: Entry<Page>; active: boolean; onSelect: () => void }) {
+function PageRow({
+  page,
+  active,
+  dragging,
+  onSelect,
+  onDragStart,
+  onDragEnd,
+}: {
+  page: Entry<Page>;
+  active: boolean;
+  dragging: boolean;
+  onSelect: () => void;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+}) {
   return (
     <li>
       <button
         onClick={onSelect}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", page.data.title || "Untitled"); // Firefox needs some data to start a drag
+          onDragStart();
+        }}
+        onDragEnd={onDragEnd}
+        title="Drag onto a notebook to move this page"
         aria-current={active ? "page" : undefined}
-        className={`block w-full truncate px-3 py-1.5 text-left text-[13.5px] ${active ? "bg-ink text-paper" : "hover:bg-hair/40"}`}
+        className={`block w-full cursor-grab truncate px-3 py-1.5 text-left text-[13.5px] active:cursor-grabbing ${dragging ? "opacity-40" : ""} ${active ? "bg-ink text-paper" : "hover:bg-hair/40"}`}
       >
         {page.data.title || <span className={active ? "text-paper/60" : "text-muted"}>Untitled</span>}
       </button>

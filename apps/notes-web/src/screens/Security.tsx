@@ -82,7 +82,7 @@ function ChangePassword({ me, onChanged }: { me: Me; onChanged: (me: Me) => void
           {error && <FormError>{error}</FormError>}
           {done && <Notice>Password changed. Other devices have been logged out.</Notice>}
         </div>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" busy={busy}>
           {busy ? "Changing…" : "Change password"}
         </Button>
       </form>
@@ -161,7 +161,7 @@ function RecoveryKey({ me, onChanged }: { me: Me; onChanged: (me: Me) => void })
           {error && <FormError>{error}</FormError>}
           {done && <Notice>New recovery key saved. The old one no longer works.</Notice>}
         </div>
-        <Button type="submit" variant="plain" disabled={busy}>
+        <Button type="submit" variant="plain" busy={busy}>
           {busy ? "Checking…" : "Make a new recovery key"}
         </Button>
       </form>

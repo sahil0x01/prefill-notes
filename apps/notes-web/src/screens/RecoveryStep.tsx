@@ -76,7 +76,7 @@ export function RecoveryStep({
         {error && <FormError>{error}</FormError>}
       </div>
       <div className="mt-4 flex flex-col gap-3">
-        <Button type="button" disabled={!saved || busy} onClick={onConfirm}>
+        <Button type="button" disabled={!saved} busy={busy} onClick={onConfirm}>
           {busy ? busyLabel : actionLabel}
         </Button>
         <button type="button" onClick={onBack} disabled={busy} className="text-[13.5px] text-muted underline decoration-hair decoration-2 underline-offset-4 hover:text-ink hover:decoration-ink">

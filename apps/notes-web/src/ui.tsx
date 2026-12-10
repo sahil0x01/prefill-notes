@@ -1,5 +1,25 @@
 import { useId, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 
+/** The standard loading mark: a small animated dither. Colour follows the text around it. */
+export function Dither({ className = "size-4" }: { className?: string }) {
+  return <span aria-hidden className={`dither-loader ${className}`} />;
+}
+
+/** A full-screen wait, used wherever a whole screen is loading. */
+export function Loading({ label }: { label: string }) {
+  return (
+    <main role="status" aria-live="polite" className="grid min-h-dvh place-items-center px-4">
+      <div className="flex flex-col items-center gap-5">
+        <Dither className="size-14 text-ink [--px:3.5px]" />
+        <p className="font-mono text-[13px] text-muted">
+          {label}
+          <span aria-hidden className="block-cursor ml-1.5" />
+        </p>
+      </div>
+    </main>
+  );
+}
+
 export function Logo() {
   return (
     <span className="flex items-center gap-2">
@@ -41,16 +61,24 @@ export function Button({
   children,
   className = "",
   variant = "solid",
+  busy = false,
+  disabled,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "solid" | "plain" }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "solid" | "plain"; busy?: boolean }) {
   const look = variant === "solid" ? "bg-ink text-paper" : "bg-paper text-ink";
   return (
     <span className={`px-btn ${className}`}>
       <button
         {...rest}
-        className={`notch h-11 w-full whitespace-nowrap px-5 text-[14px] font-medium disabled:cursor-not-allowed disabled:opacity-50 ${look}`}
+        disabled={disabled || busy}
+        aria-busy={busy || undefined}
+        className={`notch relative h-11 w-full whitespace-nowrap px-5 text-[14px] font-medium disabled:cursor-not-allowed ${busy ? "cursor-progress" : "disabled:opacity-50"} ${look}`}
       >
-        {children}
+        {busy && <span aria-hidden className="dither-loader absolute inset-0 opacity-[0.16]" />}
+        <span className="relative inline-flex items-center justify-center gap-2.5">
+          {busy && <span aria-hidden className="dither-loader size-3.5" />}
+          {children}
+        </span>
       </button>
     </span>
   );

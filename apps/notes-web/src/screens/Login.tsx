@@ -61,7 +61,7 @@ export function Login({ onDone, goSignup, goRecover }: { onDone: (me: Me) => voi
           Forgot your password?
         </a>
         <div aria-live="polite">{error && <FormError>{error}</FormError>}</div>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" busy={busy}>
           {busy ? "Unlocking…" : "Log in"}
         </Button>
       </form>
