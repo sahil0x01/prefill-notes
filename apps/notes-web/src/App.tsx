@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Me } from "./api";
 import { vault } from "./crypto/client";
 import { Login } from "./screens/Login";
+import { Recover } from "./screens/Recover";
+import { Security } from "./screens/Security";
 import { Shell } from "./screens/Shell";
 import { Signup } from "./screens/Signup";
 import { Unlock } from "./screens/Unlock";
@@ -16,9 +18,9 @@ type State =
   | { kind: "locked"; me: Me }
   | { kind: "ready"; me: Me };
 
-type Page = "login" | "signup";
+type Page = "login" | "signup" | "recover";
 
-const pageFromPath = (): Page => (location.pathname === "/signup" ? "signup" : "login");
+const pageFromPath = (): Page => (location.pathname === "/signup" ? "signup" : location.pathname === "/recover" ? "recover" : "login");
 
 export function App() {
   // The emailed link works without a session, so it is handled before any account state.
@@ -28,6 +30,7 @@ export function App() {
 function Main() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [page, setPage] = useState<Page>(pageFromPath);
+  const [view, setView] = useState<"home" | "security">("home");
 
   useEffect(() => {
     const onPop = () => setPage(pageFromPath());
@@ -58,6 +61,7 @@ function Main() {
     await api.logout().catch(() => {});
     history.replaceState(null, "", "/login");
     setPage("login");
+    setView("home");
     setState({ kind: "anon" });
   };
 
@@ -80,14 +84,19 @@ function Main() {
         history.replaceState(null, "", "/");
         setState({ kind: "ready", me });
       };
-      return page === "signup" ? <Signup onDone={done} goLogin={() => go("login")} /> : <Login onDone={done} goSignup={() => go("signup")} />;
+      if (page === "signup") return <Signup onDone={done} goLogin={() => go("login")} />;
+      if (page === "recover") return <Recover onDone={done} goLogin={() => go("login")} />;
+      return <Login onDone={done} goSignup={() => go("signup")} goRecover={() => go("recover")} />;
     }
     case "locked":
       return <Unlock me={state.me} onDone={() => setState({ kind: "ready", me: state.me })} onLogout={logout} />;
     case "ready": {
       const { me } = state;
+      if (me.user.email_verified && view === "security") {
+        return <Security me={me} onBack={() => setView("home")} onChanged={(latest) => setState({ kind: "ready", me: latest })} />;
+      }
       return me.user.email_verified ? (
-        <Shell me={me} onLogout={logout} />
+        <Shell me={me} onLogout={logout} onOpenSecurity={() => setView("security")} />
       ) : (
         <VerifyEmail me={me} onVerified={(latest) => setState({ kind: "ready", me: latest })} onLogout={logout} />
       );

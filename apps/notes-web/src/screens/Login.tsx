@@ -3,7 +3,7 @@ import { api, errorMessage, type Me } from "../api";
 import { vault } from "../crypto/client";
 import { AuthPage, Button, Field, FormError } from "../ui";
 
-export function Login({ onDone, goSignup }: { onDone: (me: Me) => void; goSignup: () => void }) {
+export function Login({ onDone, goSignup, goRecover }: { onDone: (me: Me) => void; goSignup: () => void; goRecover: () => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -50,6 +50,16 @@ export function Login({ onDone, goSignup }: { onDone: (me: Me) => void; goSignup
       <form onSubmit={submit} className="flex flex-col gap-4">
         <Field label="Email" type="email" name="email" autoComplete="username" inputMode="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
         <Field label="Password" type="password" name="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+        <a
+          href="/recover"
+          onClick={(e) => {
+            e.preventDefault();
+            goRecover();
+          }}
+          className="-mt-2 self-start text-[13px] text-muted underline decoration-hair decoration-2 underline-offset-4 hover:text-ink hover:decoration-ink"
+        >
+          Forgot your password?
+        </a>
         <div aria-live="polite">{error && <FormError>{error}</FormError>}</div>
         <Button type="submit" disabled={busy}>
           {busy ? "Unlocking…" : "Log in"}

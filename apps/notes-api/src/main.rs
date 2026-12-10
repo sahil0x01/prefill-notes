@@ -1,8 +1,10 @@
 //! prefill Notes API: accounts and sessions, plans and storage limits, and the
 //! launch waitlist. Zero-knowledge: it stores ciphertext and public keys only.
 
+mod account;
 mod auth;
 mod mail;
+mod recovery;
 mod util;
 mod waitlist;
 
@@ -34,6 +36,9 @@ pub struct Limits {
     pub login_email: RateLimiter,
     pub verify: RateLimiter,
     pub resend: RateLimiter,
+    pub recover_ip: RateLimiter,
+    pub recover_email: RateLimiter,
+    pub account: RateLimiter,
 }
 
 impl Limits {
@@ -46,6 +51,9 @@ impl Limits {
             login_email: RateLimiter::new(10, TEN_MINUTES),
             verify: RateLimiter::new(30, TEN_MINUTES),
             resend: RateLimiter::new(3, TEN_MINUTES),
+            recover_ip: RateLimiter::new(20, TEN_MINUTES),
+            recover_email: RateLimiter::new(8, TEN_MINUTES),
+            account: RateLimiter::new(5, TEN_MINUTES),
         }
     }
 }
@@ -110,6 +118,10 @@ fn router(state: AppState) -> Router {
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/verify-email", post(auth::verify_email))
         .route("/api/auth/resend-verification", post(auth::resend_verification))
+        .route("/api/auth/recover/start", post(recovery::start))
+        .route("/api/auth/recover/finish", post(recovery::finish))
+        .route("/api/account/password", post(account::change_password))
+        .route("/api/account/recovery-key", post(account::rotate_recovery_key))
         .route("/api/me", get(auth::me))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

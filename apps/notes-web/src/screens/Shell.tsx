@@ -32,7 +32,7 @@ function StorageBar({ used, limit }: { used: number; limit: number }) {
 }
 
 /** Placeholder for the real app: proves sign-in works and shows the plan. The notebooks UI comes next. */
-export function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
+export function Shell({ me, onLogout, onOpenSecurity }: { me: Me; onLogout: () => void; onOpenSecurity: () => void }) {
   const { plan } = me;
   return (
     <div className="min-h-dvh">
@@ -41,6 +41,9 @@ export function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           <Logo />
           <div className="flex items-center gap-4 text-[13px]">
             <span className="hidden text-muted sm:inline">{me.user.email}</span>
+            <button onClick={onOpenSecurity} className="font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
+              Security
+            </button>
             <button onClick={onLogout} className="font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
               Log out
             </button>
@@ -53,6 +56,15 @@ export function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         <p className="mt-2 max-w-[560px] text-[15.5px] leading-[1.6] text-muted">
           You're signed in and your keys are open in this browser. Notebooks and pages arrive next.
         </p>
+
+        {!me.user.recovery_key_set && (
+          <p className="mt-8 max-w-[560px] border-l-2 border-ink py-0.5 pl-3 text-[14px] leading-[1.55]">
+            You don't have a recovery key yet, so a forgotten password would lock you out.{" "}
+            <button onClick={onOpenSecurity} className="font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
+              Make one
+            </button>
+          </p>
+        )}
 
         <Card className="mt-10 max-w-[560px]">
           <div className="p-6">

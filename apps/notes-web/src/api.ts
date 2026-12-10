@@ -1,7 +1,7 @@
-import type { Kdf, KeyBundle } from "./crypto/client";
+import type { Kdf, KeyBundle, PasswordChange, Recovered, RecoveryKeyChange } from "./crypto/client";
 
 export type Me = {
-  user: { id: string; email: string; email_verified: boolean };
+  user: { id: string; email: string; email_verified: boolean; recovery_key_set: boolean };
   plan: { id: string; name: string; storage_limit_bytes: number; storage_used_bytes: number };
   kdf: Kdf;
   keys: { wrapped_account_key: string; public_key: string; wrapped_private_key: string };
@@ -49,6 +49,31 @@ export const api = {
   signup: (email: string, authKey: string, kdf: Kdf, keys: KeyBundle) =>
     call<Me>("/api/auth/signup", { email, auth_key: authKey, kdf, keys }),
   logout: () => call<{ ok: true }>("/api/auth/logout", {}),
+  recoverStart: (email: string, recoveryAuthKey: string) =>
+    call<{ recovery_wrapped_account_key: string }>("/api/auth/recover/start", { email, recovery_auth_key: recoveryAuthKey }),
+  recoverFinish: (email: string, recoveryAuthKey: string, r: Recovered) =>
+    call<Me>("/api/auth/recover/finish", {
+      email,
+      recovery_auth_key: recoveryAuthKey,
+      auth_key: r.authKey,
+      kdf: r.kdf,
+      wrapped_account_key: r.wrapped_account_key,
+      recovery_wrapped_account_key: r.recovery_wrapped_account_key,
+      new_recovery_auth_key: r.new_recovery_auth_key,
+    }),
+  changePassword: (c: PasswordChange) =>
+    call<{ ok: true }>("/api/account/password", {
+      current_auth_key: c.currentAuthKey,
+      auth_key: c.authKey,
+      kdf: c.kdf,
+      wrapped_account_key: c.wrapped_account_key,
+    }),
+  rotateRecoveryKey: (c: RecoveryKeyChange) =>
+    call<{ ok: true }>("/api/account/recovery-key", {
+      current_auth_key: c.currentAuthKey,
+      recovery_wrapped_account_key: c.recovery_wrapped_account_key,
+      recovery_auth_key: c.recovery_auth_key,
+    }),
   verifyEmail: (token: string) => call<{ ok: true }>("/api/auth/verify-email", { token }),
   resendVerification: () => call<{ ok: true }>("/api/auth/resend-verification", {}),
 };
@@ -59,6 +84,7 @@ const MESSAGES: Record<string, string> = {
   email_taken: "There's already an account with that email. Log in instead.",
   rate_limited: "Too many tries. Wait a few minutes and try again.",
   invalid_token: "This link has expired or was already used.",
+  invalid_recovery: "That email and recovery key don't match.",
   unauthorized: "You need to log in first.",
   network: "Couldn't reach the server. Check your connection.",
 };

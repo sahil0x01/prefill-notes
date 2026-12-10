@@ -45,9 +45,9 @@ const WRAPPED_KEY_LEN: usize = 72;
 
 #[derive(Serialize, Deserialize)]
 pub struct Kdf {
-    salt: String,
-    opslimit: u32,
-    memlimit_kib: u32,
+    pub(crate) salt: String,
+    pub(crate) opslimit: u32,
+    pub(crate) memlimit_kib: u32,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +56,8 @@ pub struct Keys {
     recovery_wrapped_account_key: String,
     public_key: String,
     wrapped_private_key: String,
+    /// Proof of holding the recovery key; we keep only a hash of it.
+    recovery_auth_key: String,
 }
 
 #[derive(Deserialize)]
@@ -83,12 +85,13 @@ pub struct LoginRequest {
 }
 
 #[derive(FromRow)]
-struct UserRow {
-    id: Uuid,
-    email: String,
-    email_verified_at: Option<DateTime<Utc>>,
-    auth_salt: Vec<u8>,
-    auth_hash: Vec<u8>,
+pub(crate) struct UserRow {
+    pub(crate) id: Uuid,
+    pub(crate) email: String,
+    pub(crate) email_verified_at: Option<DateTime<Utc>>,
+    recovery_key_set: bool,
+    pub(crate) auth_salt: Vec<u8>,
+    pub(crate) auth_hash: Vec<u8>,
     kdf_salt: Vec<u8>,
     kdf_opslimit: i32,
     kdf_memlimit_kib: i32,
@@ -104,7 +107,7 @@ struct UserRow {
 macro_rules! select_user {
     ($where:literal) => {
         concat!(
-            "SELECT u.id, u.email, u.email_verified_at, u.auth_salt, u.auth_hash, u.kdf_salt, u.kdf_opslimit, u.kdf_memlimit_kib,
+            "SELECT u.id, u.email, u.email_verified_at, (u.recovery_auth_hash IS NOT NULL) AS recovery_key_set, u.auth_salt, u.auth_hash, u.kdf_salt, u.kdf_opslimit, u.kdf_memlimit_kib,
                     u.wrapped_account_key, u.public_key, u.wrapped_private_key, u.storage_used_bytes,
                     p.id AS plan_id, p.name AS plan_name, p.storage_limit_bytes
              FROM users u JOIN plans p ON p.id = u.plan_id WHERE ",
@@ -127,6 +130,8 @@ struct MeUser {
     email: String,
     /// Unverified accounts can sign in but can't store anything yet.
     email_verified: bool,
+    /// False for accounts made before recovery keys could be used; they can make one in Security.
+    recovery_key_set: bool,
 }
 
 #[derive(Serialize)]
@@ -147,7 +152,7 @@ struct MeKeys {
 impl From<UserRow> for Me {
     fn from(u: UserRow) -> Self {
         Me {
-            user: MeUser { id: u.id, email: u.email, email_verified: u.email_verified_at.is_some() },
+            user: MeUser { id: u.id, email: u.email, email_verified: u.email_verified_at.is_some(), recovery_key_set: u.recovery_key_set },
             plan: MePlan {
                 id: u.plan_id,
                 name: u.plan_name,
@@ -170,7 +175,7 @@ impl From<UserRow> for Me {
 
 // ── hashing ─────────────────────────────────────────────────────────────
 
-fn hash_auth_key(auth_key: &[u8], salt: &[u8]) -> Option<[u8; 32]> {
+pub(crate) fn hash_auth_key(auth_key: &[u8], salt: &[u8]) -> Option<[u8; 32]> {
     let params = Params::new(AUTH_MEM_KIB, AUTH_OPS, 1, Some(32)).ok()?;
     let mut out = [0u8; 32];
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
@@ -194,7 +199,7 @@ fn valid_kdf(opslimit: u32, memlimit_kib: u32) -> bool {
     (2..=10).contains(&opslimit) && (32_768..=524_288).contains(&memlimit_kib)
 }
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
     rand::fill(&mut b[..]);
     b
@@ -202,11 +207,11 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 
 // ── sessions ────────────────────────────────────────────────────────────
 
-fn token_hash(token: &str) -> Vec<u8> {
+pub(crate) fn token_hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
-fn session_cookie(token: &str, max_age: i64, secure: bool) -> HeaderValue {
+pub(crate) fn session_cookie(token: &str, max_age: i64, secure: bool) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
         "{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
@@ -214,7 +219,7 @@ fn session_cookie(token: &str, max_age: i64, secure: bool) -> HeaderValue {
     .expect("cookie is ascii")
 }
 
-fn cookie_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn cookie_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -225,7 +230,7 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> {
         .filter(|t| !t.is_empty() && t.len() <= 128)
 }
 
-async fn start_session(db: &PgPool, user_id: Uuid) -> Result<String, sqlx::Error> {
+pub(crate) async fn start_session(db: &PgPool, user_id: Uuid) -> Result<String, sqlx::Error> {
     let token = b64_encode(&random_bytes::<32>());
     sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(db).await?;
     sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)")
@@ -237,7 +242,7 @@ async fn start_session(db: &PgPool, user_id: Uuid) -> Result<String, sqlx::Error
     Ok(token)
 }
 
-async fn session_user(state: &AppState, headers: &HeaderMap) -> Result<UserRow, ApiError> {
+pub(crate) async fn session_user(state: &AppState, headers: &HeaderMap) -> Result<UserRow, ApiError> {
     let unauthorized = ApiError(StatusCode::UNAUTHORIZED, "unauthorized");
     let Some(token) = cookie_token(headers) else { return Err(unauthorized) };
     sqlx::query_as::<_, UserRow>(select_user!(
@@ -253,7 +258,7 @@ async fn session_user(state: &AppState, headers: &HeaderMap) -> Result<UserRow, 
     .ok_or(unauthorized)
 }
 
-fn with_session(token: &str, secure: bool, status: StatusCode, me: Me) -> Response {
+pub(crate) fn with_session(token: &str, secure: bool, status: StatusCode, me: Me) -> Response {
     let mut res = (status, Json(me)).into_response();
     res.headers_mut()
         .insert(header::SET_COOKIE, session_cookie(token, SESSION_DAYS * 86_400, secure));
@@ -317,20 +322,17 @@ pub async fn signup(
     let recovery_wrapped_account_key = wrapped(&req.keys.recovery_wrapped_account_key)?;
     let wrapped_private_key = wrapped(&req.keys.wrapped_private_key)?;
     let public_key = b64_decode(&req.keys.public_key, 32..=32).ok_or(bad("invalid_request"))?;
+    let recovery_auth = b64_decode(&req.keys.recovery_auth_key, 32..=32).ok_or(bad("invalid_request"))?;
 
-    let auth_salt = random_bytes::<16>();
-    let auth_hash = tokio::task::spawn_blocking(move || hash_auth_key(&auth_key, &auth_salt))
-        .await
-        .ok()
-        .flatten()
-        .ok_or(ApiError::SERVER)?;
+    let (auth_salt, auth_hash) = new_auth_hash(auth_key).await?;
+    let (recovery_salt, recovery_hash) = new_auth_hash(recovery_auth).await?;
 
     let id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO users (id, email, auth_salt, auth_hash, kdf_salt, kdf_opslimit, kdf_memlimit_kib,
                             wrapped_account_key, recovery_wrapped_account_key, public_key, wrapped_private_key,
-                            email_verified_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                            email_verified_at, recovery_auth_salt, recovery_auth_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(id)
     .bind(&email)
@@ -344,6 +346,8 @@ pub async fn signup(
     .bind(&public_key)
     .bind(&wrapped_private_key)
     .bind((!state.require_verification).then(Utc::now))
+    .bind(&recovery_salt[..])
+    .bind(&recovery_hash[..])
     .execute(&state.db)
     .await;
     match inserted {
@@ -475,7 +479,7 @@ async fn send_verification(state: &AppState, user_id: Uuid, email: &str) -> Resu
     Ok(())
 }
 
-fn db_error(e: sqlx::Error) -> ApiError {
+pub(crate) fn db_error(e: sqlx::Error) -> ApiError {
     tracing::error!(error = %e, "database error");
     ApiError::SERVER
 }
@@ -538,6 +542,57 @@ pub async fn delete_stale_unverified(db: &PgPool) -> Result<u64, sqlx::Error> {
         .execute(db)
         .await
         .map(|r| r.rows_affected())
+}
+
+/// A fresh salt and the Argon2id hash of `key` under it, as stored for logins and recovery.
+pub(crate) async fn new_auth_hash(key: Vec<u8>) -> Result<([u8; 16], [u8; 32]), ApiError> {
+    let salt = random_bytes::<16>();
+    let hash = tokio::task::spawn_blocking(move || hash_auth_key(&key, &salt))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(ApiError::SERVER)?;
+    Ok((salt, hash))
+}
+
+/// Whether `key` hashes to `expected` under `salt`, without leaking where they differ.
+pub(crate) async fn argon_matches(key: Vec<u8>, salt: Vec<u8>, expected: Vec<u8>) -> Result<bool, ApiError> {
+    let actual = tokio::task::spawn_blocking(move || hash_auth_key(&key, &salt))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(ApiError::SERVER)?;
+    Ok(ct_eq(&actual, &expected))
+}
+
+pub(crate) async fn load_user(db: &PgPool, id: Uuid) -> Result<UserRow, ApiError> {
+    sqlx::query_as::<_, UserRow>(select_user!("u.id = $1"))
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .map_err(db_error)
+}
+
+/// A key-derivation setup from the browser, checked and decoded: (salt, opslimit, memlimit_kib).
+pub(crate) fn parse_kdf(kdf: &Kdf) -> Option<(Vec<u8>, i32, i32)> {
+    let salt = b64_decode(&kdf.salt, 16..=16)?;
+    valid_kdf(kdf.opslimit, kdf.memlimit_kib).then_some((salt, kdf.opslimit as i32, kdf.memlimit_kib as i32))
+}
+
+/// A wrapped key from the browser, checked for the exact size the cipher produces.
+pub(crate) fn parse_wrapped(text: &str) -> Option<Vec<u8>> {
+    b64_decode(text, WRAPPED_KEY_LEN..=WRAPPED_KEY_LEN)
+}
+
+/// Email the account owner about a security-relevant change, in the background.
+pub(crate) fn notify(state: &AppState, email: &str, what: &str) {
+    let (subject, body) = crate::mail::security_notice_email(what);
+    let (mail, to) = (state.mail.clone(), email.to_owned());
+    tokio::spawn(async move {
+        if let Err(e) = mail.send(&to, subject, body).await {
+            tracing::error!(error = ?e, "sending security notice failed");
+        }
+    });
 }
 
 /// Salt and hash used to burn the same time when the email is unknown.

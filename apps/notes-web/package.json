@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test src/crypto/vault.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

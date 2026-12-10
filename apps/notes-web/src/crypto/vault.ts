@@ -20,6 +20,26 @@ export type KeyBundle = {
   recovery_wrapped_account_key: string;
   public_key: string;
   wrapped_private_key: string;
+  /** Proof (not the key itself) that we hold the recovery key. */
+  recovery_auth_key: string;
+};
+
+/** What the server needs to swap in new password keys and a new recovery key. */
+export type PasswordChange = { currentAuthKey: string; authKey: string; kdf: Kdf; wrapped_account_key: string };
+export type RecoveryKeyChange = {
+  currentAuthKey: string;
+  recovery_wrapped_account_key: string;
+  recovery_auth_key: string;
+  recoveryKey: string;
+};
+export type Recovered = {
+  authKey: string;
+  kdf: Kdf;
+  wrapped_account_key: string;
+  recovery_wrapped_account_key: string;
+  new_recovery_auth_key: string;
+  /** The replacement recovery key, to show once. */
+  recoveryKey: string;
 };
 
 export type NewAccount = { authKey: string; kdf: Kdf; keys: KeyBundle; recoveryKey: string };
@@ -30,6 +50,7 @@ const DEFAULT_MEM_KIB = 65_536;
 
 const AUTH_CONTEXT = "pfauth01";
 const WRAP_CONTEXT = "pfwrap01";
+const RECOVERY_AUTH_CONTEXT = "pfrecov1";
 
 const b64 = () => sodium.base64_variants.URLSAFE_NO_PADDING;
 const enc = (bytes: Uint8Array) => sodium.to_base64(bytes, b64());
@@ -69,6 +90,21 @@ function derive(password: string, kdf: Kdf): { authKey: Uint8Array; wrapKey: Uin
   const wrapKey = sodium.crypto_kdf_derive_from_key(32, 2, WRAP_CONTEXT, master);
   sodium.memzero(master);
   return { authKey, wrapKey };
+}
+
+/** What we send to prove we hold the recovery key: a subkey, so the key itself never leaves. */
+function recoveryProof(recoveryKey: Uint8Array): string {
+  return enc(sodium.crypto_kdf_derive_from_key(32, 3, RECOVERY_AUTH_CONTEXT, recoveryKey));
+}
+
+/** New password keys: a fresh salt and the keys derived from it. */
+function newPasswordKeys(password: string): { kdf: Kdf; authKey: Uint8Array; wrapKey: Uint8Array } {
+  const kdf: Kdf = {
+    salt: enc(sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES)),
+    opslimit: DEFAULT_OPS,
+    memlimit_kib: DEFAULT_MEM_KIB,
+  };
+  return { kdf, ...derive(password, kdf) };
 }
 
 // Crockford base32: no I, L, O, U, so a recovery key survives being read aloud or copied by hand.
@@ -112,6 +148,7 @@ export function decodeRecoveryKey(text: string): Uint8Array | null {
 export class Vault {
   #accountKey: Uint8Array | null = null;
   #wrapKey: Uint8Array | null = null;
+  #recoveryKey: Uint8Array | null = null;
 
   async ready() {
     await sodium.ready;
@@ -135,6 +172,7 @@ export class Vault {
       recovery_wrapped_account_key: enc(seal(recoveryKey, "account-key", accountKey)),
       public_key: enc(pair.publicKey),
       wrapped_private_key: enc(seal(accountKey, "private-key", pair.privateKey)),
+      recovery_auth_key: recoveryProof(recoveryKey),
     };
     const shown = encodeRecoveryKey(recoveryKey);
     sodium.memzero(wrapKey);
@@ -164,8 +202,94 @@ export class Vault {
     return true;
   }
 
+  /** Open the account key with the current password, or null if the password is wrong. */
+  #openWithPassword(password: string, kdf: Kdf, wrappedAccountKey: string) {
+    const { authKey, wrapKey } = derive(password, kdf);
+    const accountKey = open(wrapKey, "account-key", dec(wrappedAccountKey));
+    sodium.memzero(wrapKey);
+    return { authKey, accountKey };
+  }
+
+  /**
+   * Change the password. Checks the current one by opening the account key with it, then
+   * wraps the same account key under keys from the new one. Nothing is re-encrypted.
+   */
+  async changePassword(current: string, kdf: Kdf, wrappedAccountKey: string, next: string): Promise<PasswordChange | null> {
+    await sodium.ready;
+    const { authKey: currentAuth, accountKey } = this.#openWithPassword(current, kdf, wrappedAccountKey);
+    if (!accountKey) return null;
+    const fresh = newPasswordKeys(next);
+    const out: PasswordChange = {
+      currentAuthKey: enc(currentAuth),
+      authKey: enc(fresh.authKey),
+      kdf: fresh.kdf,
+      wrapped_account_key: enc(seal(fresh.wrapKey, "account-key", accountKey)),
+    };
+    sodium.memzero(fresh.wrapKey);
+    if (this.#accountKey) sodium.memzero(this.#accountKey);
+    this.#accountKey = accountKey;
+    return out;
+  }
+
+  /** Make a new recovery key (for a lost one). The old one stops working once the server has the new one. */
+  async newRecoveryKey(current: string, kdf: Kdf, wrappedAccountKey: string): Promise<RecoveryKeyChange | null> {
+    await sodium.ready;
+    const { authKey: currentAuth, accountKey } = this.#openWithPassword(current, kdf, wrappedAccountKey);
+    if (!accountKey) return null;
+    const recoveryKey = sodium.randombytes_buf(32);
+    const out: RecoveryKeyChange = {
+      currentAuthKey: enc(currentAuth),
+      recovery_wrapped_account_key: enc(seal(recoveryKey, "account-key", accountKey)),
+      recovery_auth_key: recoveryProof(recoveryKey),
+      recoveryKey: encodeRecoveryKey(recoveryKey),
+    };
+    sodium.memzero(recoveryKey);
+    sodium.memzero(accountKey);
+    return out;
+  }
+
+  /** Recovery, step 1: turn what the user typed into the proof to send. Null if it isn't a recovery key. */
+  async beginRecovery(recoveryKeyText: string): Promise<string | null> {
+    await sodium.ready;
+    const key = decodeRecoveryKey(recoveryKeyText);
+    if (!key) return null;
+    if (this.#recoveryKey) sodium.memzero(this.#recoveryKey);
+    this.#recoveryKey = key;
+    return recoveryProof(key);
+  }
+
+  /**
+   * Recovery, step 2: open the account key with the recovery key, then wrap it under the new
+   * password and under a brand-new recovery key. Leaves the vault unlocked. Null if it won't open.
+   */
+  async finishRecovery(recoveryWrappedAccountKey: string, newPassword: string): Promise<Recovered | null> {
+    await sodium.ready;
+    if (!this.#recoveryKey) return null;
+    const accountKey = open(this.#recoveryKey, "account-key", dec(recoveryWrappedAccountKey));
+    sodium.memzero(this.#recoveryKey);
+    this.#recoveryKey = null;
+    if (!accountKey) return null;
+
+    const fresh = newPasswordKeys(newPassword);
+    const nextRecovery = sodium.randombytes_buf(32);
+    const out: Recovered = {
+      authKey: enc(fresh.authKey),
+      kdf: fresh.kdf,
+      wrapped_account_key: enc(seal(fresh.wrapKey, "account-key", accountKey)),
+      recovery_wrapped_account_key: enc(seal(nextRecovery, "account-key", accountKey)),
+      new_recovery_auth_key: recoveryProof(nextRecovery),
+      recoveryKey: encodeRecoveryKey(nextRecovery),
+    };
+    sodium.memzero(fresh.wrapKey);
+    sodium.memzero(nextRecovery);
+    this.#accountKey = accountKey;
+    return out;
+  }
+
   /** Forget everything. */
   lock() {
+    if (this.#recoveryKey) sodium.memzero(this.#recoveryKey);
+    this.#recoveryKey = null;
     if (this.#accountKey) sodium.memzero(this.#accountKey);
     if (this.#wrapKey) sodium.memzero(this.#wrapKey);
     this.#accountKey = null;

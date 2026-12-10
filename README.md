@@ -35,6 +35,13 @@ CREATE SCHEMA prefill_notes AUTHORIZATION prefill_notes;
 
 The login owns its schema and nothing else, so it can't read or change other products' tables.
 
+## Tests
+
+```bash
+cargo test -p notes-api                    # API units
+pnpm --filter @prefill/notes-web test      # real libsodium: login, password change, recovery
+```
+
 ## Run locally
 
 The dev Postgres stands in for the shared one, with the same login and schema:
@@ -75,6 +82,10 @@ and are not saved, so a reload asks for the password again.
 | `POST /api/auth/logout` | Deletes the session, clears the cookie |
 | `POST /api/auth/verify-email` `{token}` | Confirms the address from the emailed link. No session needed; `400 invalid_token` if expired or used |
 | `POST /api/auth/resend-verification` | Emails a fresh link (older ones stop working). Session required, 3 per 10 min |
+| `POST /api/auth/recover/start` `{email, recovery_auth_key}` | Forgot the password: returns the account key wrapped by the recovery key, if the proof matches |
+| `POST /api/auth/recover/finish` | Sets the new password keys *and a new recovery key*, signs out every session, returns `200` + a new session |
+| `POST /api/account/password` | Change password (needs the current one). Other sessions are signed out |
+| `POST /api/account/recovery-key` | Replace the recovery key (needs the current password) |
 | `GET /api/me` | Account, plan, usage and the wrapped key bundle; `401` without a session |
 
 Sessions are random 256-bit tokens in an `HttpOnly`, `SameSite=Strict` cookie, stored
@@ -82,6 +93,26 @@ as SHA-256 hashes, valid for 30 days. Rate limits are per IP and per email, in m
 
 Needs `AUTH_SECRET` (32+ random characters) in the environment. `COOKIE_SECURE`
 defaults to `true`; `.env.example` turns it off for plain-http local dev.
+
+**Recovery and password changes.** Nothing a person owns is encrypted with the password
+directly, so neither needs a re-encryption: the account key is just wrapped again.
+
+- *Change password* (Security page): the browser opens the account key with the current
+  password, wraps it under keys from the new one, and sends those. The current password
+  is checked twice (locally by opening the key, and by the server against the login hash).
+- *Recover* (`/recover`): the recovery key never leaves the browser. The browser derives a
+  separate subkey from it, the **recovery auth key**, and sends that as proof; the server
+  keeps an Argon2id hash of it. If it matches, the server returns the account key wrapped by
+  the recovery key. The browser opens it, wraps it under the new password, **and under a new
+  recovery key**, so the one just used is retired. Every session is signed out and a new one
+  starts. A wrong email, wrong key, and an account with no recovery key all return the same
+  `401 invalid_recovery`, after the same amount of hashing.
+- *New recovery key* (Security page): for a lost key, or for accounts made before recovery
+  keys could be used (the app nudges them).
+- The owner is emailed after each of these ("your password was changed", and so on).
+
+If a person loses both the password and the recovery key, their notes can't be opened by
+anyone. That is the point of zero-knowledge, and the signup screen says so.
 
 **Email verification.** A new account starts unverified. It can sign in and unlock, but the
 app shows "Check your email" until the link is opened, and anything that stores data must
@@ -126,8 +157,8 @@ Obsidian Sync $4/mo billed yearly, Notesnook Pro $69.99/yr for 10 GB, Standard N
 Over the limit, an account can still read, export and delete everything; it just can't add
 more until it upgrades or frees space. Billing isn't built yet, so only `free` is assignable.
 
-Not built yet: password change, changing the email address, and recovering an account with
-the recovery key.
+Not built yet: changing the email address, two-factor sign-in, and a list of signed-in
+devices to sign out one by one.
 
 ## Waitlist API
 

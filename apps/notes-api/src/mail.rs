@@ -60,6 +60,18 @@ pub fn verification_email(link: &str) -> (&'static str, String) {
     )
 }
 
+/// A heads-up that something security-relevant happened to the account.
+pub fn security_notice_email(what: &str) -> (&'static str, String) {
+    (
+        "Security notice for your prefill Notes account",
+        format!(
+            "{what}.\n\n\
+             If that was you, there's nothing to do. If it wasn't, someone may have your password \
+             or recovery key: log in and change your password and make a new recovery key now.\n"
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
