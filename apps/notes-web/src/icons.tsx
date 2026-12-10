@@ -1,7 +1,6 @@
 /**
- * Pixel icons. Each is a 10x10 bitmap drawn as text ('#' is a lit pixel), so they stay crisp,
- * take the current text colour, and sit on the same 2px pixel grid as the dither loader.
- * Default size is 2 (20px). Use `size={6}` for an illustration.
+ * Pixel icons. Each is a 16x16 bitmap with 1px strokes, so they stay crisp and slim, take the current
+ * text colour, and keep stepped pixel diagonals. Default size is 1 (16px). Use `size={3}` for an illustration.
  */
 import { ICON_ART, ICON_SIZE, type IconName } from "./icons-art";
 
@@ -18,7 +17,7 @@ function toPath(rows: string[]): string {
 
 const PATHS = new Map(Object.entries(ICON_ART).map(([name, rows]) => [name, toPath(rows)]));
 
-export function Icon({ name, size = 2, className = "" }: { name: IconName; size?: number; className?: string }) {
+export function Icon({ name, size = 1, className = "" }: { name: IconName; size?: number; className?: string }) {
   return (
     <svg
       viewBox={`0 0 ${ICON_SIZE} ${ICON_SIZE}`}

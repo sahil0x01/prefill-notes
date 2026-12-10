@@ -348,7 +348,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
           ) : (
             <div className="grid h-full min-h-[40dvh] place-items-center text-muted">
               <div className="flex flex-col items-center gap-5">
-                <Icon name="file" size={6} className="opacity-30" />
+                <Icon name="file" size={3} className="opacity-30" />
                 <button
                   onClick={() => {
                     dispatch({ type: "focus", group: leaf.id });

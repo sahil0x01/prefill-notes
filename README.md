@@ -131,9 +131,10 @@ menu has close others / to the right / all, reopen closed tab, split, show in si
 path and export. Shortcuts: Ctrl/⌘ \\ split right (⇧ for down), Alt W close, Alt ⇧ T reopen,
 Alt P pin, Alt N new page, Alt B sidebar, Alt [ and ] previous/next tab, Alt 1-9 jump to a tab.
 
-**Pixel icons.** Controls are icons, not words: 10x10 bitmaps written as text in
-`src/icons-art.ts`, drawn crisp in the current text colour. Every one keeps a `title` and
-`aria-label`. Add one by adding a block of ten 10-character rows (short rows are padded).
+**Pixel icons.** Controls are icons, not words: 16x16 bitmaps with 1px strokes, drawn in
+`src/icons-art.ts` with a few line and box primitives so diagonals step like pixel art, and
+rendered crisp in the current text colour. Every one keeps a `title` and `aria-label`. Add
+one with `draw((c) => { c.rect(…); c.line(…); })`; a test checks they are all 16x16.
 
 **Status bar.** Like nvim, the bottom line carries everything that is state rather than
 content: save state (SAVED / SAVING / OFFLINE / ERROR), folder › page, word count, page

@@ -424,7 +424,7 @@ export function Sidebar({
           </ul>
           {empty && (
             <div className="grid place-items-center gap-3 px-4 py-10 text-muted">
-              <Icon name="folder-plus" size={4} />
+              <Icon name="folder-plus" size={2} />
               <button onClick={() => startCreate(null, "folder")} className="underline decoration-hair decoration-2 underline-offset-4 hover:text-ink hover:decoration-ink" aria-label="New folder">
                 <Icon name="plus" />
               </button>
