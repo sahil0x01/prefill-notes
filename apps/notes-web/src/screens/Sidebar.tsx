@@ -367,9 +367,9 @@ export function Sidebar({
 
   return (
     <aside className="flex max-h-[45dvh] min-h-0 flex-1 flex-col border-b border-hair bg-side md:max-h-none md:border-b-0">
-      <div className="flex h-14 shrink-0 items-center justify-between pr-2 pl-4">
-        <Logo />
-        <span className="flex">
+      <div className="@container flex h-14 shrink-0 items-center justify-between gap-2 pr-2 pl-4">
+        <Logo tagClass="hidden @[300px]:inline" />
+        <span className="flex shrink-0">
           <IconBtn icon="file-plus" label="New page" onClick={() => startCreate(null, "page")} />
           <IconBtn icon="folder-plus" label="New folder" onClick={() => startCreate(null, "folder")} />
           <IconBtn icon="sidebar" label="Hide the sidebar (Alt B)" onClick={onCollapse} />

@@ -253,7 +253,6 @@ export function Shell({
       </div>
 
       <footer className="flex h-8 shrink-0 items-stretch overflow-hidden border-t border-hair bg-side font-mono text-[12px] whitespace-nowrap [&>*]:shrink-0 [&>.crumb]:shrink">
-        <Cell icon="sidebar" label={`${sidebar.open ? "Hide" : "Show"} the sidebar (Alt B)`} onClick={toggleSidebar} />
         <span role="status" aria-live="polite" title={saveText} className="flex w-10 items-center justify-center bg-ink text-paper">
           {saving ? <Dither className="size-4 [--px:2px]" /> : <Icon name={notes.save.kind === "saved" ? "check" : "alert"} />}
           <span className="sr-only">{saveText}</span>
