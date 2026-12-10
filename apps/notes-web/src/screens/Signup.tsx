@@ -80,6 +80,9 @@ export function Signup({ onDone, goLogin }: { onDone: (me: Me) => void; goLogin:
           >
             Log in
           </a>
+          <span className="mt-2 block text-[12.5px]">
+            By creating an account you agree to the <a href="/terms" className="underline">Terms</a> and <a href="/privacy" className="underline">Privacy policy</a>.
+          </span>
         </>
       }
     >

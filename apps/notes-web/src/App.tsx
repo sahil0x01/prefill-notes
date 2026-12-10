@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Me } from "./api";
 import { vault } from "./crypto/client";
+import { Legal } from "./screens/legal-routes";
 import { Login } from "./screens/Login";
 import { Loading } from "./ui";
 import { Recover } from "./screens/Recover";
@@ -25,13 +26,17 @@ const pageFromPath = (): Page => (location.pathname === "/signup" ? "signup" : l
 
 export function App() {
   // The emailed link works without a session, so it is handled before any account state.
+  if (location.pathname === "/terms") return <Legal which="terms" />;
+  if (location.pathname === "/privacy") return <Legal which="privacy" />;
   return location.pathname === "/verify" ? <VerifyLink /> : <Main />;
 }
 
 function Main() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [page, setPage] = useState<Page>(pageFromPath);
-  const [view, setView] = useState<"home" | "security">("home");
+  // Coming back from the payment page: show the account, and wait a moment for the plan to change.
+  const returned = new URLSearchParams(location.search).get("billing");
+  const [view, setView] = useState<"home" | "security">(returned ? "security" : "home");
 
   useEffect(() => {
     const onPop = () => setPage(pageFromPath());
@@ -51,6 +56,20 @@ function Main() {
   }, []);
 
   useEffect(load, [load]);
+
+  useEffect(() => {
+    if (!returned) return;
+    history.replaceState(null, "", location.pathname);
+    if (returned !== "success") return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      api.me().then((me) => {
+        if (me) setState((s) => (s.kind === "ready" && me.plan.id !== s.me.plan.id ? { kind: "ready", me } : s));
+      }).catch(() => {});
+      if (++tries >= 15) clearInterval(timer);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [returned]);
 
   const go = (to: Page) => {
     history.pushState(null, "", `/${to}`);

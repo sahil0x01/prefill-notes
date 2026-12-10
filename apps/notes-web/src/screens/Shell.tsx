@@ -5,17 +5,17 @@ import { Sash } from "../Sash";
 import { Icon, type IconName } from "../icons";
 import { useNotes, type SaveState } from "../notes/store";
 import { download, fileName } from "../notes/text";
+import { MAX_IMPORT_BYTES, isImportable, parseImport } from "../notes/importer";
 import { exportOf, isCanvas, wordsIn } from "../notes/page";
 import { childFolders, childPages, pathOf } from "../notes/tree";
 import type { Entry, Page } from "../notes/types";
 import { activePage, focusedLeaf, initialWorkspace, parseWorkspace, reduce } from "../notes/workspace";
 import { THEMES, setTheme, useTheme } from "../theme";
+import { formatBytes } from "../format";
 import { Dither, Loading } from "../ui";
 import { Palette, type Command } from "./Palette";
 import { Sidebar } from "./Sidebar";
 import { Workspace } from "./Workspace";
-
-const MB = 1024 * 1024;
 
 const LAYOUT_KEY = "prefill-notes-layout"; // open tabs and splits: page ids only
 const SIDEBAR_KEY = "prefill-notes-sidebar";
@@ -31,13 +31,6 @@ function loadSidebar(): { width: number; open: boolean } {
   } catch {
     return { width: SIDEBAR_DEFAULT, open: true };
   }
-}
-
-function formatBytes(n: number): string {
-  if (n >= 1024 * MB) return `${+(n / (1024 * MB)).toFixed(1)} GB`;
-  if (n >= MB) return `${+(n / MB).toFixed(1)} MB`;
-  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-  return `${n} B`;
 }
 
 /** Storage as a segmented pixel bar. */
@@ -108,6 +101,7 @@ export function Shell({
   const [sidebar, setSidebar] = useState(loadSidebar);
   const [palette, setPalette] = useState(false);
   const [paletteNew, setPaletteNew] = useState(0);
+  const importInput = useRef<HTMLInputElement>(null);
   const [reveal, setReveal] = useState<{ id: string; n: number } | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const liveWidth = useRef(sidebar.width);
@@ -174,6 +168,24 @@ export function Shell({
     };
     walk(null, 0);
     download("prefill Notes export.md", out.join("\n"));
+  }
+
+  /** Pick markdown or text files and make a page of each. Read here in the browser; nothing is uploaded unencrypted. */
+  async function importFiles(files: FileList | null) {
+    if (!files?.length) return;
+    let last: string | null = null;
+    let skipped = 0;
+    for (const f of Array.from(files)) {
+      if (!isImportable(f.name) || f.size > MAX_IMPORT_BYTES) {
+        skipped++;
+        continue;
+      }
+      const { title, body } = parseImport(f.name, await f.text());
+      last = notes.createPage("", title, body);
+    }
+    if (last) open(last);
+    if (skipped) alert(`${skipped} file${skipped === 1 ? " was" : "s were"} skipped. Import takes .md, .markdown and .txt files up to 5 MB.`);
+    if (importInput.current) importInput.current.value = "";
   }
 
   async function removeActive() {
@@ -259,9 +271,10 @@ export function Shell({
     { id: "next", label: "Next tab", icon: "chevron-right", hint: "Alt ]", run: () => dispatch({ type: "cycle", delta: 1 }) },
     { id: "prev", label: "Previous tab", icon: "chevron-right" as IconName, hint: "Alt [", run: () => dispatch({ type: "cycle", delta: -1 }) },
     ...(page ? [{ id: "export", label: "Export this page", icon: "download" as IconName, run: () => exportPage(page) }, { id: "delete", label: "Delete this page", icon: "trash" as IconName, run: () => void removeActive() }] : []),
+    { id: "import", label: "Import markdown files…", icon: "archive", run: () => importInput.current?.click() },
     { id: "export-all", label: "Export everything as markdown", icon: "download", run: exportAll },
     ...THEMES.map((t) => ({ id: `theme-${t.id}`, label: `Theme: ${t.label}`, icon: "palette" as IconName, run: () => setTheme(t.id) })),
-    { id: "security", label: "Security", icon: "shield", run: onOpenSecurity },
+    { id: "security", label: "Account, plan and security", icon: "shield", run: onOpenSecurity },
     { id: "logout", label: "Log out", icon: "logout" as IconName, run: logout },
   ];
 
@@ -319,6 +332,7 @@ export function Shell({
         </main>
       </div>
 
+      <input ref={importInput} type="file" multiple accept=".md,.markdown,.txt,text/markdown,text/plain" hidden aria-label="Import markdown files" onChange={(e) => void importFiles(e.target.files)} />
       {palette && <Palette pages={notes.pages} folders={notes.notebooks} commands={commands} onOpen={open} onClose={() => setPalette(false)} />}
 
       <footer className="flex h-8 shrink-0 items-stretch overflow-hidden border-t border-hair bg-side font-mono text-[12px] whitespace-nowrap [&>*]:shrink-0 [&>.crumb]:shrink">
@@ -327,6 +341,7 @@ export function Shell({
           <span className="sr-only">{saveText}</span>
         </span>
         {notes.save.kind === "error" && <span className="flex items-center px-2.5 text-ink">{notes.save.message}</span>}
+        {notes.save.kind === "error" && plan.storage_used_bytes >= plan.storage_limit_bytes && <Cell icon="disk" strong label="Out of storage: see plans" onClick={onOpenSecurity} />}
 
         {page ? (
           <>
@@ -358,13 +373,18 @@ export function Shell({
 
         {!me.user.recovery_key_set && <Cell icon="key" strong label="You have no recovery key. If you forget your password your notes are lost. Make one." onClick={onOpenSecurity} />}
         <Cell icon="archive" label="Export everything as one markdown file" onClick={exportAll} />
-        <span className="flex items-center gap-2 px-2.5 text-muted" title={`${plan.name} plan: ${formatBytes(plan.storage_used_bytes)} of ${formatBytes(plan.storage_limit_bytes)}`}>
+        <button
+          type="button"
+          onClick={onOpenSecurity}
+          className={`flex items-center gap-2 px-2.5 hover:bg-hair/60 ${plan.storage_used_bytes / plan.storage_limit_bytes >= 0.9 ? "font-semibold text-ink" : "text-muted"}`}
+          title={`${plan.name} plan: ${formatBytes(plan.storage_used_bytes)} of ${formatBytes(plan.storage_limit_bytes)}. Open plan and storage.`}
+        >
           <Icon name="disk" />
           <span className="w-16">
             <StorageBar used={plan.storage_used_bytes} limit={plan.storage_limit_bytes} segments={10} />
           </span>
           <span className="hidden text-ink sm:inline">{formatBytes(plan.storage_used_bytes)}</span>
-        </span>
+        </button>
         <Cell
           icon="palette"
           label={`Theme: ${THEMES.find((t) => t.id === theme)?.label}`}

@@ -195,7 +195,8 @@ address forever.
 | Setting | |
 | --- | --- |
 | `APP_URL` | Public address of the app, used in links. Required when verification is on |
-| `SMTP_URL`, `MAIL_FROM` | How mail is sent, e.g. `smtps://resend:<api key>@smtp.resend.com:465` and `prefill Notes <no-reply@notes.prefill.here>` |
+| `RESEND_API_KEY`, `MAIL_FROM` | Send through Resend's API, e.g. `re_…` and `prefill Notes <no-reply@notes.prefill.here>`; the sending domain must be verified in Resend |
+| `SMTP_URL`, `MAIL_FROM` | Any SMTP server instead, e.g. `smtps://resend:<api key>@smtp.resend.com:465`. Used only when `RESEND_API_KEY` is not set |
 | `LOG_EMAILS=true` | Local dev: write the message, link included, to the API log instead of sending it |
 | `REQUIRE_EMAIL_VERIFICATION=false` | Self-hosting without a mail server: accounts are verified at once |
 
@@ -224,7 +225,48 @@ Obsidian Sync $4/mo billed yearly, Notesnook Pro $69.99/yr for 10 GB, Standard N
 ~$90-120/yr. Plus undercuts the 10 GB end and Pro is far cheaper per GB than any of them.
 
 Over the limit, an account can still read, export and delete everything; it just can't add
-more until it upgrades or frees space. Billing isn't built yet, so only `free` is assignable.
+more until it upgrades or frees space.
+
+**Billing (Polar).** Polar's hosted checkout and customer portal take the payment and handle
+card, plan changes and cancelling, so no card detail touches this app. The API starts a checkout
+(`POST /api/billing/checkout {plan, interval}`), opens the portal (`POST /api/billing/portal`),
+reports plans and the current subscription (`GET /api/billing`), and listens to Polar at
+`POST /api/billing/webhook`, which moves the user between rows of `plans`. A user's id is sent as
+Polar's external customer id and as checkout metadata, which is how a webhook finds the account.
+The webhook verifies the Standard Webhooks signature (either secret form Polar uses; deliveries
+more than five minutes off are refused), applies only the newest event, keeps the paid plan while
+a payment is `past_due` or a cancellation is waiting for the period to end, and returns to `free`
+when the subscription is revoked or unpaid. Billing is off until the token is set:
+
+| Setting | |
+| --- | --- |
+| `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET` | Both or neither. An organization access token with checkouts and customer sessions scopes; the webhook endpoint (`/api/billing/webhook`) should send the `subscription.*` events |
+| `POLAR_PRODUCT_PLUS_MONTHLY`, `…_PLUS_YEARLY`, `…_PRO_MONTHLY`, `…_PRO_YEARLY` | Polar product ids, one per plan and interval; required once Polar is on. Prices must match the `plans` table |
+| `POLAR_SERVER` | `production` (default) or `sandbox`, Polar's isolated test environment with its own tokens |
+
+Signature checking and plan transitions are tested with signed requests. Not yet run against
+Polar itself: the live checkout and portal calls, and deleting an account while subscribed
+(it revokes the subscription first and refuses to delete if Polar won't). Try all three in the
+sandbox before going live.
+
+**Account page.** Plan and storage with upgrade, change plan and manage billing; change
+password; make a new recovery key; delete account (asks for the password and the word
+`delete`, ends any subscription, then removes the account and its records through the foreign
+keys). The footer storage meter opens it, and an out-of-storage save error links to it.
+
+**Import and export.** `Import markdown files…` in the command palette makes a page per
+`.md`, `.markdown` or `.txt` file (up to 5 MB each), using a leading `# heading` as the title.
+It is read in the browser and saved encrypted like any page. Export is per page, or everything.
+
+**Legal.** `/terms` and `/privacy` are public pages describing what the product does today
+(`apps/notes-web/src/screens/Legal.tsx`). They are a starting point, not legal advice: have
+them reviewed and say who runs the service before taking payments. `VITE_SUPPORT_EMAIL` adds
+a contact line.
+
+**Backups.** `deploy/backup.sh` writes a compressed dump of the Notes schema and keeps the
+newest 14; `deploy/restore-check.sh` restores one into a throwaway database and counts what
+came back, without touching the live data. Run the first daily from cron, copy the folder off
+the machine, and run the second now and then.
 
 Not built yet: changing the email address, two-factor sign-in, and a list of signed-in
 devices to sign out one by one.
@@ -266,9 +308,9 @@ Notes brings no Caddy or Postgres of its own:
 
 On the server, `/opt/prefill-notes/.env` (mode 600) holds
 `DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill` and
-`AUTH_SECRET` (`openssl rand -base64 32`), `APP_URL=https://app.notes.prefill.here`, `SMTP_URL`
-and `MAIL_FROM` (Resend's SMTP works: `smtps://resend:<api key>@smtp.resend.com:465`, with the
-sending domain verified in Resend). The API refuses to start without them.
+`AUTH_SECRET` (`openssl rand -base64 32`), `APP_URL=https://app.notes.prefill.here`,
+`RESEND_API_KEY` and `MAIL_FROM` (the sending domain verified in Resend). The API refuses to
+start without a way to send mail. Add the `POLAR_*` settings above to turn on paid plans.
 
 ```bash
 cd /opt/prefill-notes && git pull --ff-only
