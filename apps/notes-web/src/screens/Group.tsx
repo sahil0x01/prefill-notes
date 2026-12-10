@@ -294,7 +294,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
                 onKeyDown={(e) => tabKeys(e, id)}
                 onContextMenu={(e) => tabMenu(e, id)}
                 style={pinned ? { width: 32 } : { flex: "0 1 180px", minWidth: 96 }}
-                className="group relative shrink-0 cursor-pointer text-[13px] outline-none select-none"
+                className="enter-fade group relative shrink-0 cursor-pointer text-[13px] outline-none select-none"
               >
                 {/* the drop marker sits in the gap, outside the clipped face */}
                 {tabDrop === i && <span aria-hidden className="absolute -left-[4px] inset-y-0 z-10 w-[3px] bg-ink" />}
@@ -386,7 +386,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
             </div>
           )}
         </div>
-        {zone && <div aria-hidden className={`pointer-events-none absolute z-30 border-2 border-dashed border-ink bg-ink/10 ${ZONE_BOX[zone]}`} />}
+        {zone && <div aria-hidden className={`enter-fade pointer-events-none absolute z-30 border-2 border-dashed border-ink bg-ink/10 ${ZONE_BOX[zone]}`} />}
       </div>
       {cm.menu}
     </section>

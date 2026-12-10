@@ -84,7 +84,7 @@ function Menu({ x, y, items, onClose }: Open & { onClose: () => void }) {
   }, [onClose]);
 
   return createPortal(
-    <div ref={ref} role="menu" style={{ left: pos.left, top: pos.top, filter: "drop-shadow(3px 3px 0 var(--color-ink))" }} className="fixed z-50 min-w-[190px]" onContextMenu={(e) => e.preventDefault()}>
+    <div ref={ref} role="menu" style={{ left: pos.left, top: pos.top, filter: "drop-shadow(3px 3px 0 var(--color-ink))" }} className="enter fixed z-50 min-w-[190px]" onContextMenu={(e) => e.preventDefault()}>
       <div className="notch-sm bg-ink p-[1px]">
         <div className="notch-sm bg-paper py-1">
           {items.map((item, i) =>

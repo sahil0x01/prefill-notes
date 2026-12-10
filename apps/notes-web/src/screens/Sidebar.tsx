@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { Icon, type IconName } from "../icons";
 import { TYPE_FOLDER, TYPE_PAGE, dragHas } from "../notes/dnd";
 import type { useNotes } from "../notes/store";
-import { isCanvas, searchText } from "../notes/page";
+import { isCanvas } from "../notes/page";
 import { canMoveFolder, childFolders, childPages, pathOf, subtree, type Folder } from "../notes/tree";
 import type { Entry, Page } from "../notes/types";
 import { Logo } from "../ui";
@@ -74,6 +74,7 @@ export function Sidebar({
   onExportPage,
   reveal,
   onCollapse,
+  newFolder = 0,
 }: {
   notes: Notes;
   activeId: string | null;
@@ -83,10 +84,11 @@ export function Sidebar({
   /** Ask to show a page in the tree: open its folders and scroll to it. */
   reveal: { id: string; n: number } | null;
   onCollapse: () => void;
+  /** Bumped by the command palette to start a new folder. */
+  newFolder?: number;
 }) {
   const folders = notes.notebooks;
   const pages = notes.pages;
-  const [query, setQuery] = useState("");
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState<Creating | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -105,11 +107,14 @@ export function Sidebar({
   useEffect(() => {
     const p = reveal && pages.find((x) => x.id === reveal.id);
     if (!reveal || !p) return;
-    setQuery("");
     setOpen((o) => new Set([...o, ...pathOf(folders, p.data.notebook).map((f) => f.id)]));
     const go = () => document.querySelector(`[data-page-id="${CSS.escape(reveal.id)}"]`)?.scrollIntoView({ block: "nearest" });
     requestAnimationFrame(() => requestAnimationFrame(go));
   }, [reveal]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (newFolder) startCreate(null, "folder");
+  }, [newFolder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── actions
 
@@ -221,8 +226,30 @@ export function Sidebar({
     { label: "New folder", icon: "folder-plus", onSelect: () => startCreate(null, "folder") },
   ];
 
-  const rowKeys = (rename: () => void, remove: () => void) => (e: KeyboardEvent) => {
-    if (e.key === "F2") {
+  /** Move focus to the next or previous visible row of the tree. */
+  const moveRow = (e: KeyboardEvent, delta: number | "first" | "last") => {
+    const rows = [...(e.currentTarget.closest('[role="tree"]')?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])];
+    const i = rows.indexOf(e.currentTarget as HTMLElement);
+    const to = delta === "first" ? 0 : delta === "last" ? rows.length - 1 : i + delta;
+    rows[Math.max(0, Math.min(rows.length - 1, to))]?.focus();
+  };
+
+  const rowKeys = (rename: () => void, remove: () => void, menu: (x: number, y: number) => void, folder?: { id: string; open: boolean }) => (e: KeyboardEvent) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      moveRow(e, e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : e.key === "Home" ? "first" : "last");
+    } else if (folder && e.key === "ArrowRight") {
+      e.preventDefault();
+      if (!folder.open) expand(folder.id);
+      else moveRow(e, 1);
+    } else if (folder && e.key === "ArrowLeft" && folder.open) {
+      e.preventDefault();
+      toggle(folder.id);
+    } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      const r = e.currentTarget.getBoundingClientRect();
+      menu(r.left + 24, r.bottom);
+    } else if (e.key === "F2") {
       e.preventDefault();
       rename();
     } else if (e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) {
@@ -263,9 +290,10 @@ export function Sidebar({
           onDragEnd={dragEnd}
           onDragOver={(e) => dragOver(e, container)}
           onDrop={(e) => drop(e, container)}
+          aria-current={active ? "page" : undefined}
           onClick={() => onOpen(p.id)}
           onContextMenu={(e) => cm.show(e, pageMenu(p))}
-          onKeyDown={rowKeys(() => setRenaming(p.id), () => void removePage(p))}
+          onKeyDown={rowKeys(() => setRenaming(p.id), () => void removePage(p), (x, y) => cm.at(x, y, pageMenu(p)))}
           style={pad(depth)}
           className={`flex h-7 w-full cursor-grab items-center gap-2 pr-2 text-left text-[13.5px] active:cursor-grabbing ${drag?.id === p.id ? "opacity-40" : ""} ${active ? "bg-ink text-paper" : "hover:bg-hair/50"}`}
         >
@@ -310,7 +338,7 @@ export function Sidebar({
             onDragEnd={dragEnd}
             onClick={() => toggle(f.id)}
             onContextMenu={(e) => cm.show(e, folderMenu(f))}
-            onKeyDown={rowKeys(() => setRenaming(f.id), () => void removeFolder(f))}
+            onKeyDown={rowKeys(() => setRenaming(f.id), () => void removeFolder(f), (x, y) => cm.at(x, y, folderMenu(f)), { id: f.id, open: isOpen })}
             style={pad(depth)}
             className="flex h-7 min-w-0 flex-1 cursor-grab items-center gap-1.5 pr-1 text-left text-[13.5px] active:cursor-grabbing"
           >
@@ -323,7 +351,7 @@ export function Sidebar({
             <IconBtn icon="folder-plus" label={`New folder in ${f.data.name}`} onClick={() => startCreate(f.id, "folder")} />
           </span>
         </div>
-        {isOpen && <ul role="group">{renderChildren(f.id, depth + 1)}</ul>}
+        {isOpen && <ul role="group" className="enter [--enter-y:-4px]">{renderChildren(f.id, depth + 1)}</ul>}
       </li>
     );
   }
@@ -346,31 +374,11 @@ export function Sidebar({
     );
   }
 
-  // ── search runs here, over the decrypted notes in memory; nothing about it leaves the browser
-
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return null;
-    return pages
-      .map((p) => {
-        const inTitle = p.data.title.toLowerCase().includes(q);
-        const text = searchText(p.data);
-        const at = text.toLowerCase().indexOf(q);
-        if (!inTitle && at === -1) return null;
-        const from = Math.max(0, at - 30);
-        const snippet = at === -1 ? "" : (from > 0 ? "…" : "") + text.slice(from, at + q.length + 50);
-        const where = pathOf(folders, p.data.notebook).map((f) => f.data.name).join(" / ");
-        return { page: p, snippet, where, rank: inTitle ? 0 : 1 };
-      })
-      .filter((r): r is NonNullable<typeof r> => r !== null)
-      .sort((a, b) => a.rank - b.rank || b.page.data.updated - a.page.data.updated);
-  }, [query, pages, folders]);
-
   const empty = folders.length === 0 && pages.length === 0 && !creating;
 
   return (
     <aside className="flex max-h-[45dvh] min-h-0 flex-1 flex-col border-b border-hair bg-side md:max-h-none md:border-b-0">
-      <div className="@container flex h-14 shrink-0 items-center justify-between gap-2 pr-2 pl-4">
+      <div className="@container flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hair pr-2 pl-4">
         <Logo tagClass="hidden @[300px]:inline" />
         <span className="flex shrink-0">
           <IconBtn icon="file-plus" label="New page" onClick={() => startCreate(null, "page")} />
@@ -380,42 +388,6 @@ export function Sidebar({
         </span>
       </div>
 
-      <div className="relative shrink-0 px-4 pb-2">
-        <Icon name="search" className="pointer-events-none absolute top-1/2 left-6.5 -translate-y-[60%] text-muted" />
-        <input
-          type="search"
-          aria-label="Search your notes"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-          className="h-8 w-full border border-hair bg-paper pr-2.5 pl-8 text-[13.5px] outline-none focus:border-ink"
-        />
-      </div>
-
-      {results ? (
-        <nav aria-label="Search results" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-          <p className="px-2 py-1 font-mono text-[11.5px] text-muted">{results.length}</p>
-          <ul>
-            {results.map(({ page: p, snippet, where }) => (
-              <li key={p.id}>
-                <button
-                  onClick={() => {
-                    onOpen(p.id);
-                    setQuery("");
-                  }}
-                  className="flex w-full items-start gap-2 px-2 py-1.5 text-left hover:bg-hair/50"
-                >
-                  <Icon name={isCanvas(p.data) ? "canvas" : "file"} className="mt-0.5" />
-                  <span className="min-w-0">
-                    <span className="block truncate text-[13.5px] font-medium">{p.data.title || "Untitled"}</span>
-                    <span className="block truncate text-[12px] text-muted">{snippet || where}</span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
-      ) : (
         <nav
           aria-label="Pages and folders"
           onContextMenu={(e) => cm.show(e, rootMenu)}
@@ -435,7 +407,6 @@ export function Sidebar({
             </div>
           )}
         </nav>
-      )}
       {cm.menu}
     </aside>
   );

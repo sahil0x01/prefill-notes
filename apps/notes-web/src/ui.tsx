@@ -106,7 +106,7 @@ export function FormError({ children }: { children: ReactNode }) {
 export function AuthPage({ title, subtitle, children, footer }: { title: string; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   return (
     <main className="grid min-h-dvh place-items-center px-4 py-12">
-      <div className="w-full max-w-[420px]">
+      <div className="enter w-full max-w-[420px] [--enter-y:8px]">
         <div className="mb-8 flex justify-center">
           <Logo />
         </div>

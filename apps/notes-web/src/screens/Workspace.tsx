@@ -76,7 +76,7 @@ function SplitPane({ node, ctx }: { node: Split; ctx: GroupCtx }) {
               }}
             />
           )}
-          <div data-pane style={{ flex: `${node.sizes[i]} 1 0%` }} className="flex min-h-0 min-w-0 overflow-hidden">
+          <div data-pane style={{ flex: `${node.sizes[i]} 1 0%` }} className="enter-fade flex min-h-0 min-w-0 overflow-hidden">
             <Pane node={child} ctx={ctx} />
           </div>
         </PaneSlot>

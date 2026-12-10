@@ -862,7 +862,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
         e.preventDefault();
         void addImages(e.dataTransfer.files, toCanvas(e));
       }}
-      className="relative h-full min-h-[60dvh] touch-none overflow-hidden bg-side outline-none select-none"
+      className="enter-fade relative h-full min-h-[60dvh] touch-none overflow-hidden bg-side outline-none select-none"
       style={{
         cursor,
         backgroundImage: snapOn ? "radial-gradient(color-mix(in srgb, var(--color-ink) 16%, transparent) 1px, transparent 1.4px)" : undefined,
@@ -1009,7 +1009,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
 
       {/* properties */}
       {showPanel && (
-        <div data-ui className={`absolute top-[108px] left-3 max-h-[calc(100%-180px)] w-[240px] space-y-3 overflow-y-auto p-3 ${ISLAND}`} style={{ boxShadow: LIFT }} role="group" aria-label="Properties" onPointerDown={(e) => e.stopPropagation()}>
+        <div data-ui className={`enter [--enter-y:-4px] absolute top-[108px] left-3 max-h-[calc(100%-180px)] w-[240px] space-y-3 overflow-y-auto p-3 ${ISLAND}`} style={{ boxShadow: LIFT }} role="group" aria-label="Properties" onPointerDown={(e) => e.stopPropagation()}>
           {colored &&
             row(
               "Stroke",
@@ -1142,7 +1142,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       )}
 
       {nothing && ready && (
-        <div className="pointer-events-none absolute inset-0 grid place-items-center text-center font-mono text-[12px] text-muted">
+        <div className="enter-fade pointer-events-none absolute inset-0 grid place-items-center text-center font-mono text-[12px] text-muted">
           <div className="space-y-1.5">
             <Icon name="canvas" size={3} className="mx-auto opacity-30" />
             <p>R box · O ellipse · D diamond · A arrow · P pen · T text</p>
@@ -1152,7 +1152,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       )}
 
       {notice && (
-        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setNotice("")} data-ui className={`absolute bottom-16 left-1/2 -translate-x-1/2 px-3.5 py-2 text-[13px] ${ISLAND}`} style={{ boxShadow: LIFT }}>
+        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setNotice("")} data-ui className={`enter-fade absolute bottom-16 left-1/2 -translate-x-1/2 px-3.5 py-2 text-[13px] ${ISLAND}`} style={{ boxShadow: LIFT }}>
           {notice}
         </button>
       )}

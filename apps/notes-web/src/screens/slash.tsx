@@ -57,7 +57,7 @@ const List = forwardRef<ListHandle, SuggestionProps<Cmd, Cmd>>(function List({ i
   }));
   if (!items.length) return null;
   return (
-    <div role="listbox" aria-label="Insert" style={{ filter: "drop-shadow(3px 3px 0 var(--color-ink))" }} className="w-[260px]">
+    <div role="listbox" aria-label="Insert" style={{ filter: "drop-shadow(3px 3px 0 var(--color-ink))" }} className="enter w-[260px]">
       <div className="notch-sm bg-ink p-[1px]">
         <div ref={box} className="notch-sm max-h-[320px] overflow-y-auto bg-paper py-1">
           {items.map((c, i) => (

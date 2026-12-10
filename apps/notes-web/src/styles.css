@@ -314,6 +314,35 @@ html[data-theme="terminal"] {
   color: color-mix(in srgb, var(--color-muted) 55%, transparent);
 }
 
+/* Things that appear fade and settle in over three steps (120 ms), like the sidebar: no animation
+   is smooth in the soft sense, they move like a sprite. `enter` also rises a few pixels (set the
+   distance with --enter-y); `enter-fade` is opacity only. Reduced motion turns both off globally. */
+@keyframes enter-step {
+  from { opacity: 0; transform: translateY(var(--enter-y, 4px)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes enter-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.enter { animation: enter-step 120ms steps(3) both; }
+.enter-fade { animation: enter-fade 120ms steps(3) both; }
+
+/* The sidebar opens and closes in discrete steps, like the rest of the app's motion: the column
+   steps its width while the panel slides and fades inside it. Reduced motion is handled globally. */
+@media (min-width: 768px) {
+  .sidebar-shell { transition: width 150ms steps(4); }
+  .sidebar-slide { transition: transform 150ms steps(4), opacity 150ms steps(4); }
+  .sidebar-slide[data-open="false"] {
+    transform: translateX(-100%);
+    opacity: 0;
+    visibility: hidden;
+    transition: transform 150ms steps(4), opacity 150ms steps(4), visibility 0s linear 150ms;
+  }
+}
+/* dragging the sash must follow the pointer, not ease behind it */
+html.resizing-vertical .sidebar-shell { transition: none; }
+
 /* while a pane or the sidebar is being resized, keep the cursor and block text selection everywhere */
 html.resizing-vertical, html.resizing-vertical * { cursor: col-resize !important; user-select: none !important; }
 html.resizing-horizontal, html.resizing-horizontal * { cursor: row-resize !important; user-select: none !important; }

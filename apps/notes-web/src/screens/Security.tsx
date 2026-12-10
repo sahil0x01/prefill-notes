@@ -13,7 +13,7 @@ function Notice({ children }: { children: ReactNode }) {
 /** Password and recovery key. Both ask for the current password again. */
 export function Security({ me, onBack, onChanged }: { me: Me; onBack: () => void; onChanged: (me: Me) => void }) {
   return (
-    <div className="min-h-dvh">
+    <div className="enter-fade min-h-dvh">
       <header className="border-b border-hair">
         <div className="mx-auto flex h-14 max-w-[880px] items-center justify-between gap-4 px-5">
           <Logo />

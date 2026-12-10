@@ -92,7 +92,7 @@ export function Editor({ page, onChange, drawings }: { page: Entry<Page>; onChan
 
   return (
     <DrawingsCtx.Provider value={drawings}>
-    <article className="mx-auto max-w-[780px] px-6 pt-8 pb-16 sm:px-10 sm:pt-12">
+    <article className="enter-fade mx-auto max-w-[780px] px-6 pt-8 pb-16 sm:px-10 sm:pt-12">
       <input
         ref={title}
         aria-label="Page title"
