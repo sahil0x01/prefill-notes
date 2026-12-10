@@ -1,0 +1,483 @@
+//! Accounts and sessions.
+//!
+//! The browser derives an *auth key* and an *encryption key* from the password
+//! (Argon2id, then a KDF split). Only the auth key is sent, and it is hashed
+//! again here, so the server can check a login but can't decrypt anything.
+//! Everything else in the key bundle is ciphertext or a public key.
+
+use std::net::SocketAddr;
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use axum::{
+    extract::{ConnectInfo, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::{Duration, Utc};
+use hmac::{Hmac, KeyInit, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+use crate::{
+    util::{b64_decode, b64_encode, client_ip, ct_eq, normalize_email, ApiError, Done},
+    AppState,
+};
+
+const COOKIE: &str = "session";
+const SESSION_DAYS: i64 = 30;
+
+/// Defaults the browser uses for new accounts (libsodium's interactive-plus
+/// profile). The server only enforces the bounds in `valid_kdf`.
+const DEFAULT_OPS: u32 = 3;
+const DEFAULT_MEM_KIB: u32 = 65_536;
+
+/// Server-side hash of the auth key: Argon2id, OWASP's minimum profile.
+const AUTH_MEM_KIB: u32 = 19_456;
+const AUTH_OPS: u32 = 2;
+
+/// xchacha20poly1305: 24-byte nonce + 32-byte key + 16-byte tag.
+const WRAPPED_KEY_LEN: usize = 72;
+
+#[derive(Serialize, Deserialize)]
+pub struct Kdf {
+    salt: String,
+    opslimit: u32,
+    memlimit_kib: u32,
+}
+
+#[derive(Deserialize)]
+pub struct Keys {
+    wrapped_account_key: String,
+    recovery_wrapped_account_key: String,
+    public_key: String,
+    wrapped_private_key: String,
+}
+
+#[derive(Deserialize)]
+pub struct SignupRequest {
+    email: String,
+    auth_key: String,
+    kdf: Kdf,
+    keys: Keys,
+}
+
+#[derive(Deserialize)]
+pub struct PreloginRequest {
+    email: String,
+}
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    email: String,
+    auth_key: String,
+}
+
+#[derive(FromRow)]
+struct UserRow {
+    id: Uuid,
+    email: String,
+    auth_salt: Vec<u8>,
+    auth_hash: Vec<u8>,
+    kdf_salt: Vec<u8>,
+    kdf_opslimit: i32,
+    kdf_memlimit_kib: i32,
+    wrapped_account_key: Vec<u8>,
+    public_key: Vec<u8>,
+    wrapped_private_key: Vec<u8>,
+    storage_used_bytes: i64,
+    plan_id: String,
+    plan_name: String,
+    storage_limit_bytes: i64,
+}
+
+macro_rules! select_user {
+    ($where:literal) => {
+        concat!(
+            "SELECT u.id, u.email, u.auth_salt, u.auth_hash, u.kdf_salt, u.kdf_opslimit, u.kdf_memlimit_kib,
+                    u.wrapped_account_key, u.public_key, u.wrapped_private_key, u.storage_used_bytes,
+                    p.id AS plan_id, p.name AS plan_name, p.storage_limit_bytes
+             FROM users u JOIN plans p ON p.id = u.plan_id WHERE ",
+            $where
+        )
+    };
+}
+
+#[derive(Serialize)]
+pub struct Me {
+    user: MeUser,
+    plan: MePlan,
+    kdf: Kdf,
+    keys: MeKeys,
+}
+
+#[derive(Serialize)]
+struct MeUser {
+    id: Uuid,
+    email: String,
+}
+
+#[derive(Serialize)]
+struct MePlan {
+    id: String,
+    name: String,
+    storage_limit_bytes: i64,
+    storage_used_bytes: i64,
+}
+
+#[derive(Serialize)]
+struct MeKeys {
+    wrapped_account_key: String,
+    public_key: String,
+    wrapped_private_key: String,
+}
+
+impl From<UserRow> for Me {
+    fn from(u: UserRow) -> Self {
+        Me {
+            user: MeUser { id: u.id, email: u.email },
+            plan: MePlan {
+                id: u.plan_id,
+                name: u.plan_name,
+                storage_limit_bytes: u.storage_limit_bytes,
+                storage_used_bytes: u.storage_used_bytes,
+            },
+            kdf: Kdf {
+                salt: b64_encode(&u.kdf_salt),
+                opslimit: u.kdf_opslimit as u32,
+                memlimit_kib: u.kdf_memlimit_kib as u32,
+            },
+            keys: MeKeys {
+                wrapped_account_key: b64_encode(&u.wrapped_account_key),
+                public_key: b64_encode(&u.public_key),
+                wrapped_private_key: b64_encode(&u.wrapped_private_key),
+            },
+        }
+    }
+}
+
+// ── hashing ─────────────────────────────────────────────────────────────
+
+fn hash_auth_key(auth_key: &[u8], salt: &[u8]) -> Option<[u8; 32]> {
+    let params = Params::new(AUTH_MEM_KIB, AUTH_OPS, 1, Some(32)).ok()?;
+    let mut out = [0u8; 32];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(auth_key, salt, &mut out)
+        .ok()?;
+    Some(out)
+}
+
+/// Salt shown for emails that have no account, so `prelogin` looks the same
+/// for everyone. Stable per email, unguessable without the server secret.
+fn fake_kdf_salt(secret: &[u8], email: &str) -> [u8; 16] {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret).expect("hmac takes any key length");
+    mac.update(b"prelogin-salt:");
+    mac.update(email.as_bytes());
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&mac.finalize().into_bytes()[..16]);
+    salt
+}
+
+fn valid_kdf(opslimit: u32, memlimit_kib: u32) -> bool {
+    (2..=10).contains(&opslimit) && (32_768..=524_288).contains(&memlimit_kib)
+}
+
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut b = [0u8; N];
+    rand::fill(&mut b[..]);
+    b
+}
+
+// ── sessions ────────────────────────────────────────────────────────────
+
+fn token_hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+fn session_cookie(token: &str, max_age: i64, secure: bool) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!(
+        "{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
+    ))
+    .expect("cookie is ascii")
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+        .next()
+        .filter(|t| !t.is_empty() && t.len() <= 128)
+}
+
+async fn start_session(db: &PgPool, user_id: Uuid) -> Result<String, sqlx::Error> {
+    let token = b64_encode(&random_bytes::<32>());
+    sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(db).await?;
+    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)")
+        .bind(token_hash(&token))
+        .bind(user_id)
+        .bind(Utc::now() + Duration::days(SESSION_DAYS))
+        .execute(db)
+        .await?;
+    Ok(token)
+}
+
+async fn session_user(state: &AppState, headers: &HeaderMap) -> Result<UserRow, ApiError> {
+    let unauthorized = ApiError(StatusCode::UNAUTHORIZED, "unauthorized");
+    let Some(token) = cookie_token(headers) else { return Err(unauthorized) };
+    sqlx::query_as::<_, UserRow>(select_user!(
+        "u.id = (SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now())"
+    ))
+    .bind(token_hash(token))
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "session lookup failed");
+        ApiError::SERVER
+    })?
+    .ok_or(unauthorized)
+}
+
+fn with_session(token: &str, secure: bool, status: StatusCode, me: Me) -> Response {
+    let mut res = (status, Json(me)).into_response();
+    res.headers_mut()
+        .insert(header::SET_COOKIE, session_cookie(token, SESSION_DAYS * 86_400, secure));
+    res
+}
+
+// ── handlers ────────────────────────────────────────────────────────────
+
+pub async fn prelogin(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<PreloginRequest>,
+) -> Result<Json<Kdf>, ApiError> {
+    let ip = client_ip(&headers, peer, state.trust_proxy).to_string();
+    if !state.limits.prelogin.allow(&ip) {
+        return Err(ApiError::RATE_LIMITED);
+    }
+    let Some(email) = normalize_email(&req.email) else {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_email"));
+    };
+    let row: Option<(Vec<u8>, i32, i32)> =
+        sqlx::query_as("SELECT kdf_salt, kdf_opslimit, kdf_memlimit_kib FROM users WHERE email = $1")
+            .bind(&email)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "prelogin lookup failed");
+                ApiError::SERVER
+            })?;
+    let kdf = match row {
+        Some((salt, ops, mem)) => Kdf { salt: b64_encode(&salt), opslimit: ops as u32, memlimit_kib: mem as u32 },
+        None => Kdf {
+            salt: b64_encode(&fake_kdf_salt(&state.secret, &email)),
+            opslimit: DEFAULT_OPS,
+            memlimit_kib: DEFAULT_MEM_KIB,
+        },
+    };
+    Ok(Json(kdf))
+}
+
+pub async fn signup(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<SignupRequest>,
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers, peer, state.trust_proxy).to_string();
+    if !state.limits.signup.allow(&ip) {
+        return Err(ApiError::RATE_LIMITED);
+    }
+    let bad = |code| ApiError(StatusCode::BAD_REQUEST, code);
+    let email = normalize_email(&req.email).ok_or(bad("invalid_email"))?;
+    let auth_key = b64_decode(&req.auth_key, 32..=32).ok_or(bad("invalid_request"))?;
+    let kdf_salt = b64_decode(&req.kdf.salt, 16..=16).ok_or(bad("invalid_request"))?;
+    if !valid_kdf(req.kdf.opslimit, req.kdf.memlimit_kib) {
+        return Err(bad("invalid_kdf"));
+    }
+    let wrapped = |s: &str| b64_decode(s, WRAPPED_KEY_LEN..=WRAPPED_KEY_LEN).ok_or(bad("invalid_request"));
+    let wrapped_account_key = wrapped(&req.keys.wrapped_account_key)?;
+    let recovery_wrapped_account_key = wrapped(&req.keys.recovery_wrapped_account_key)?;
+    let wrapped_private_key = wrapped(&req.keys.wrapped_private_key)?;
+    let public_key = b64_decode(&req.keys.public_key, 32..=32).ok_or(bad("invalid_request"))?;
+
+    let auth_salt = random_bytes::<16>();
+    let auth_hash = tokio::task::spawn_blocking(move || hash_auth_key(&auth_key, &auth_salt))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(ApiError::SERVER)?;
+
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO users (id, email, auth_salt, auth_hash, kdf_salt, kdf_opslimit, kdf_memlimit_kib,
+                            wrapped_account_key, recovery_wrapped_account_key, public_key, wrapped_private_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+    )
+    .bind(id)
+    .bind(&email)
+    .bind(&auth_salt[..])
+    .bind(&auth_hash[..])
+    .bind(&kdf_salt)
+    .bind(req.kdf.opslimit as i32)
+    .bind(req.kdf.memlimit_kib as i32)
+    .bind(&wrapped_account_key)
+    .bind(&recovery_wrapped_account_key)
+    .bind(&public_key)
+    .bind(&wrapped_private_key)
+    .execute(&state.db)
+    .await;
+    match inserted {
+        Ok(_) => {}
+        Err(e) if e.as_database_error().is_some_and(|d| d.is_unique_violation()) => {
+            return Err(ApiError(StatusCode::CONFLICT, "email_taken"));
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "signup insert failed");
+            return Err(ApiError::SERVER);
+        }
+    }
+
+    let token = start_session(&state.db, id).await.map_err(|e| {
+        tracing::error!(error = %e, "session insert failed");
+        ApiError::SERVER
+    })?;
+    let user = sqlx::query_as::<_, UserRow>(select_user!("u.id = $1"))
+        .bind(id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "signup reload failed");
+            ApiError::SERVER
+        })?;
+    tracing::info!(user = %id, "account created");
+    Ok(with_session(&token, state.cookie_secure, StatusCode::CREATED, user.into()))
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers, peer, state.trust_proxy).to_string();
+    let invalid = ApiError(StatusCode::UNAUTHORIZED, "invalid_credentials");
+    let email = normalize_email(&req.email).ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_email"))?;
+    if !state.limits.login_ip.allow(&ip) || !state.limits.login_email.allow(&email) {
+        return Err(ApiError::RATE_LIMITED);
+    }
+    let auth_key = b64_decode(&req.auth_key, 32..=32).ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid_request"))?;
+
+    let user = sqlx::query_as::<_, UserRow>(select_user!("u.email = $1"))
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "login lookup failed");
+            ApiError::SERVER
+        })?;
+
+    // Unknown emails still pay for one Argon2 run, so timing doesn't tell
+    // an attacker which emails have accounts.
+    let (salt, expected) = match &user {
+        Some(u) => (u.auth_salt.clone(), u.auth_hash.clone()),
+        None => (state.dummy_auth.0.to_vec(), state.dummy_auth.1.to_vec()),
+    };
+    let actual = tokio::task::spawn_blocking(move || hash_auth_key(&auth_key, &salt))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(ApiError::SERVER)?;
+    let matches = ct_eq(&actual, &expected);
+    let Some(user) = user.filter(|_| matches) else { return Err(invalid) };
+
+    let token = start_session(&state.db, user.id).await.map_err(|e| {
+        tracing::error!(error = %e, "session insert failed");
+        ApiError::SERVER
+    })?;
+    tracing::info!(user = %user.id, "login");
+    Ok(with_session(&token, state.cookie_secure, StatusCode::OK, user.into()))
+}
+
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Me>, ApiError> {
+    Ok(Json(session_user(&state, &headers).await?.into()))
+}
+
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = cookie_token(&headers) {
+        if let Err(e) = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind(token_hash(token))
+            .execute(&state.db)
+            .await
+        {
+            tracing::error!(error = %e, "logout failed");
+        }
+    }
+    let mut res = Json(Done { ok: true }).into_response();
+    res.headers_mut().insert(header::SET_COOKIE, session_cookie("", 0, state.cookie_secure));
+    res
+}
+
+/// Salt and hash used to burn the same time when the email is unknown.
+pub fn make_dummy_auth() -> ([u8; 16], [u8; 32]) {
+    let salt = random_bytes::<16>();
+    let hash = hash_auth_key(&random_bytes::<32>(), &salt).expect("argon2 params are valid");
+    (salt, hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kdf_bounds() {
+        assert!(valid_kdf(DEFAULT_OPS, DEFAULT_MEM_KIB));
+        assert!(!valid_kdf(1, DEFAULT_MEM_KIB));
+        assert!(!valid_kdf(3, 1024));
+        assert!(!valid_kdf(3, 4_000_000));
+    }
+
+    #[test]
+    fn fake_salt_is_stable_and_secret_dependent() {
+        let a = fake_kdf_salt(b"secret-one", "ada@example.com");
+        assert_eq!(a, fake_kdf_salt(b"secret-one", "ada@example.com"));
+        assert_ne!(a, fake_kdf_salt(b"secret-one", "bob@example.com"));
+        assert_ne!(a, fake_kdf_salt(b"secret-two", "ada@example.com"));
+    }
+
+    #[test]
+    fn auth_hash_depends_on_key_and_salt() {
+        let h = hash_auth_key(&[1u8; 32], &[9u8; 16]).unwrap();
+        assert_eq!(h, hash_auth_key(&[1u8; 32], &[9u8; 16]).unwrap());
+        assert_ne!(h, hash_auth_key(&[2u8; 32], &[9u8; 16]).unwrap());
+        assert_ne!(h, hash_auth_key(&[1u8; 32], &[8u8; 16]).unwrap());
+    }
+
+    #[test]
+    fn session_cookie_flags() {
+        let c = session_cookie("tok", 100, true);
+        let c = c.to_str().unwrap();
+        for flag in ["session=tok", "HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=100", "Secure"] {
+            assert!(c.contains(flag), "{c} is missing {flag}");
+        }
+        assert!(!session_cookie("tok", 100, false).to_str().unwrap().contains("Secure"));
+    }
+
+    #[test]
+    fn cookie_parsing() {
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, HeaderValue::from_static("theme=dark; session=abc123; other=1"));
+        assert_eq!(cookie_token(&h), Some("abc123"));
+        h.insert(header::COOKIE, HeaderValue::from_static("sessionx=abc; other=1"));
+        assert_eq!(cookie_token(&h), None);
+        h.insert(header::COOKIE, HeaderValue::from_static("session="));
+        assert_eq!(cookie_token(&h), None);
+    }
+}

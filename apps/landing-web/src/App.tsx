@@ -293,7 +293,9 @@ function Hosting() {
         <div className="reveal notch bg-ink p-[1px]">
           <div className="notch flex h-full flex-col bg-paper p-7 sm:p-9">
             <p className="text-[22px] font-semibold tracking-tight">Or let us host it</p>
-            <p className="mt-1 text-[15px] text-muted">Monthly or yearly. Prices go to the waitlist first.</p>
+            <p className="mt-1 text-[15px] text-muted">
+              Free for 100 MB, with every feature. Need more room? Paid plans add storage, monthly or yearly. Prices go to the waitlist first.
+            </p>
             <div className="mt-8 border-t border-hair pt-6">
               <button onClick={scrollToJoin} className="text-[14px] font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
                 Join the waitlist
@@ -311,6 +313,7 @@ function Hosting() {
 const FAQ: [string, string][] = [
   ["Can you read my notes?", "No. The key is made from your password in your browser and never sent to us."],
   ["What if I forget my password?", "Use the recovery key you get at signup. Lose both and the notes can't be decrypted."],
+  ["What does it cost?", "Hosted Notes is free for up to 100 MB of storage, with every feature included. Paid plans add more storage. Self-hosting is free with no limit."],
   ["Can I share a notebook?", "Not in the first version."],
   ["When does it open?", "No date yet. The waitlist hears first."],
 ];

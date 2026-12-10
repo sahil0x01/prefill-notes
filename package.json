@@ -4,7 +4,9 @@
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev:landing": "pnpm --filter @prefill/landing-web dev",
-    "build:landing": "pnpm --filter @prefill/landing-web build"
+    "dev:notes": "pnpm --filter @prefill/notes-web dev",
+    "build:landing": "pnpm --filter @prefill/landing-web build",
+    "build:notes": "pnpm --filter @prefill/notes-web build"
   },
   "license": "MIT"
 }

@@ -34,7 +34,7 @@ services:
   notes-api:
     build:
       context: ..
-      dockerfile: apps/waitlist-api/Dockerfile
+      dockerfile: apps/notes-api/Dockerfile
     image: prefill-notes-api:local
     restart: unless-stopped
     logging: *logging
