@@ -90,6 +90,12 @@ test("glue finds a side near a box, and nearestSide picks by direction", () => {
   assert.equal(glue(d, { x: 300, y: 300 }, 12), null);
   assert.equal(glue(d, { x: 170, y: 36 }, 12, "a"), null);
   assert.equal(nearestSide({ x: 0, y: 0, w: 100, h: 100 }, { x: 50, y: 99 }), "bottom");
+  // deep inside, the side facing the other end wins instead of whichever way the centre-offset leans
+  const big = { x: 0, y: 0, w: 200, h: 100 };
+  assert.equal(nearestSide(big, { x: 100, y: 60 }, { x: 100, y: -80 }), "top");
+  assert.equal(nearestSide(big, { x: 100, y: 60 }, { x: -80, y: 50 }), "left");
+  // near an edge it is the closest edge, even on a wide box where the centre direction would say otherwise
+  assert.equal(nearestSide(big, { x: 190, y: 40 }), "right");
   assert.deepEqual(anchor({ x: 0, y: 0, w: 100, h: 50 }, "left"), { x: 0, y: 25 });
 });
 

@@ -497,7 +497,9 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
         break;
       }
       case "end": {
-        const g = D.glue(d.base, p, 14 / view.k, d.id);
+        const arrow = D.byId(d.base, d.id);
+        const other = arrow && arrow.t === "arrow" ? D.endPoint(d.base, d.which === "a" ? arrow.b : arrow.a) : undefined;
+        const g = D.glue(d.base, p, 14 / view.k, d.id, other);
         setDoc(D.setEnd(d.base, d.id, d.which, g ? { x: p.x, y: p.y, ...g } : { x: snap(p.x), y: snap(p.y) }));
         break;
       }
@@ -508,7 +510,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
         break;
       }
       case "arrow": {
-        const g = D.glue(doc, p, 14 / view.k);
+        const g = D.glue(doc, p, 14 / view.k, undefined, D.endPoint(doc, d.start));
         const b: D.End = g ? { x: p.x, y: p.y, ...g } : { x: snap(p.x), y: snap(p.y) };
         setDraft({ t: "arrow", id: "draft", a: d.start, b, label: "", dashed: false, head: d.head, ...look({}) });
         break;

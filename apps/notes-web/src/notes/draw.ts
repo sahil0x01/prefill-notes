@@ -122,10 +122,18 @@ export function anchor(r: Rect, side: Side): Pt {
   }
 }
 
-/** Which side of a rectangle a point is nearest, by direction from its centre. */
-export function nearestSide(r: Rect, p: Pt): Side {
-  const dx = (p.x - (r.x + r.w / 2)) / (r.w / 2 || 1);
-  const dy = (p.y - (r.y + r.h / 2)) / (r.h / 2 || 1);
+/**
+ * Which side of a rectangle an arrow end belongs on. Near an edge (or just outside one) it is the
+ * edge the point is closest to. Deep inside the shape the point says nothing, so the side that faces
+ * `from` (where the arrow comes from) wins, and with no `from` the direction from the centre does.
+ */
+export function nearestSide(r: Rect, p: Pt, from?: Pt): Side {
+  const gap: [Side, number][] = [["left", p.x - r.x], ["right", r.x + r.w - p.x], ["top", p.y - r.y], ["bottom", r.y + r.h - p.y]];
+  const [side, depth] = gap.reduce((a, b) => (b[1] < a[1] ? b : a));
+  if (depth < Math.min(r.w, r.h) * 0.25) return side;
+  const q = from ?? p;
+  const dx = (q.x - (r.x + r.w / 2)) / (r.w / 2 || 1);
+  const dy = (q.y - (r.y + r.h / 2)) / (r.h / 2 || 1);
   return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "bottom" : "top";
 }
 
@@ -298,12 +306,12 @@ export function hit(d: Doc, p: Pt, tol: number, measure?: Measure): string | nul
 }
 
 /** A side of a gluable element near a point, for snapping an arrow end onto it. */
-export function glue(d: Doc, p: Pt, reach: number, skip?: string): { to: string; side: Side } | null {
+export function glue(d: Doc, p: Pt, reach: number, skip?: string, from?: Pt): { to: string; side: Side } | null {
   for (let i = d.els.length - 1; i >= 0; i--) {
     const e = d.els[i];
     const r = rectOf(e);
     if (!r || e.id === skip) continue;
-    if (p.x >= r.x - reach && p.x <= r.x + r.w + reach && p.y >= r.y - reach && p.y <= r.y + r.h + reach) return { to: e.id, side: nearestSide(r, p) };
+    if (p.x >= r.x - reach && p.x <= r.x + r.w + reach && p.y >= r.y - reach && p.y <= r.y + r.h + reach) return { to: e.id, side: nearestSide(r, p, from) };
   }
   return null;
 }
