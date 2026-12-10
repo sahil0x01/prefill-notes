@@ -7,7 +7,7 @@ import { download, fileName } from "../notes/text";
 import type { Entry, Page, Picture } from "../notes/types";
 
 type Tool = "select" | "hand" | "rect" | "diamond" | "ellipse" | "arrow" | "line" | "pen" | "text" | "sticky" | "image" | "eraser";
-type Corner = "nw" | "ne" | "sw" | "se";
+type Corner = "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w";
 type Drag =
   | { kind: "pan"; sx: number; sy: number; view: View }
   | { kind: "move"; base: Doc; ids: string[]; start: Pt; lead: Rect; moved: boolean }
@@ -37,6 +37,11 @@ const KEY_TOOL = Object.fromEntries(TOOLS.map((t) => [`Key${t.key}`, t.tool])) a
 const HISTORY = 100;
 const INK = "var(--color-ink)";
 const PAPER = "var(--color-paper)";
+const ACCENT = "var(--color-accent)";
+/** The floating panels: a soft lift off the board, not a hard offset. */
+const ISLAND = "rounded-xl border border-hair bg-paper";
+const LIFT = "0 1px 2px rgba(0,0,0,.06), 0 4px 12px rgba(0,0,0,.08), 0 12px 32px rgba(0,0,0,.08)";
+const CURSOR: Record<Corner, string> = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize" };
 const CLIP_KEY = "prefill-notes-clip";
 
 let ctx2d: CanvasRenderingContext2D | null | undefined;
@@ -81,7 +86,7 @@ const newId = () => crypto.randomUUID();
 const sizeCss = (r: Rect): CSSProperties => ({ left: r.x, top: r.y, width: r.w, height: r.h });
 const normRect = (a: Pt, b: Pt): Rect => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
 
-function Btn({ on, label, onClick, children, disabled, small }: { on?: boolean; label: string; onClick: () => void; children: ReactNode; disabled?: boolean; small?: boolean }) {
+function Btn({ on, label, onClick, children, disabled, small, hint }: { on?: boolean; label: string; onClick: () => void; children: ReactNode; disabled?: boolean; small?: boolean; hint?: string }) {
   return (
     <button
       type="button"
@@ -91,9 +96,10 @@ function Btn({ on, label, onClick, children, disabled, small }: { on?: boolean; 
       disabled={disabled}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={onClick}
-      className={`grid shrink-0 place-items-center ${small ? "size-7" : "size-8"} ${on ? "bg-ink text-paper" : "text-ink hover:bg-hair/60"} disabled:opacity-30 disabled:hover:bg-transparent`}
+      className={`relative grid shrink-0 place-items-center rounded-lg transition-colors duration-100 ${small ? "size-7" : "size-9"} ${on ? "text-accent bg-[color-mix(in_srgb,var(--color-accent)_18%,transparent)]" : "text-ink hover:bg-hair/60 active:bg-hair"} disabled:opacity-30 disabled:hover:bg-transparent`}
     >
       {children}
+      {hint && <span aria-hidden className="pointer-events-none absolute right-[3px] bottom-[1px] font-mono text-[8px] leading-none opacity-45">{hint}</span>}
     </button>
   );
 }
@@ -106,13 +112,13 @@ function Swatch({ color, on, label, onClick, tint }: { color?: string; on: boole
       aria-pressed={on}
       title={label}
       onClick={onClick}
-      className={`grid size-6 place-items-center ${on ? "outline-ink outline outline-1 outline-offset-1" : "hover:outline hover:outline-1 hover:outline-offset-1 hover:outline-hair"}`}
+      className={`grid size-7 place-items-center rounded-lg ${on ? "bg-[color-mix(in_srgb,var(--color-accent)_18%,transparent)] outline outline-2 -outline-offset-2 outline-accent" : "hover:bg-hair/60"}`}
     >
       <span
-        className="block size-4"
+        className="block size-[18px] rounded-[5px]"
         style={{
           background: color ?? (tint ? "transparent" : INK),
-          border: color ? "1px solid rgba(0,0,0,0.35)" : tint ? `1px dashed ${INK}` : `1px solid ${INK}`,
+          border: color ? "1px solid rgba(0,0,0,0.2)" : tint ? `1px dashed color-mix(in srgb, ${INK} 55%, transparent)` : `1px solid ${INK}`,
         }}
       />
     </button>
@@ -141,6 +147,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
   const [draft, setDraft] = useState<El | null>(null);
   const [marquee, setMarquee] = useState<Rect | null>(null);
   const [erasing, setErasing] = useState<Set<string>>(new Set());
+  const [hover, setHover] = useState<string | null>(null);
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
   const [notice, setNotice] = useState("");
   const [hist, setHist] = useState({ undo: 0, redo: 0 });
@@ -444,7 +451,13 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
     const d = drag.current;
     const p = toCanvas(e);
     pointer.current = p;
-    if (!d) return;
+    if (!d) {
+      if (tool === "select" && !space && !(e.target as HTMLElement).closest("[data-ui]")) {
+        const id = D.hit(doc, p, grab, measure);
+        setHover((h) => (h === id ? h : id));
+      } else setHover((h) => (h === null ? h : null));
+      return;
+    }
     switch (d.kind) {
       case "pan":
         setView({ ...d.view, x: d.view.x + e.clientX - d.sx, y: d.view.y + e.clientY - d.sy });
@@ -467,12 +480,20 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       case "resize": {
         const { rect: r, corner } = d;
         const el = D.byId(d.base, d.id)!;
-        const left = corner.includes("w"), top = corner.includes("n");
-        const fx = left ? r.x + r.w : r.x, fy = top ? r.y + r.h : r.y; // the corner that stays put
-        let w = Math.max(D.GRID * 3, snap(Math.abs(p.x - fx))), h = Math.max(D.GRID * 3, snap(Math.abs(p.y - fy)));
-        if (el.t === "image") h = Math.max(16, Math.round((w * r.h) / r.w));
-        const x = p.x < fx ? fx - w : fx, y = p.y < fy ? fy - h : fy;
-        setDoc(D.update(d.base, d.id, { x, y, w, h } as Partial<El>));
+        const min = D.GRID * 3;
+        const W = corner.includes("w"), E = corner.includes("e"), N = corner.includes("n"), S = corner.includes("s");
+        let x1 = r.x, x2 = r.x + r.w, y1 = r.y, y2 = r.y + r.h;
+        if (W) x1 = Math.min(snap(p.x), x2 - min);
+        if (E) x2 = Math.max(snap(p.x), x1 + min);
+        if (N) y1 = Math.min(snap(p.y), y2 - min);
+        if (S) y2 = Math.max(snap(p.y), y1 + min);
+        if (el.t === "image") {
+          // pictures keep their proportions: the width leads, the height follows
+          const h = Math.max(16, Math.round(((x2 - x1) * r.h) / r.w));
+          if (N) y1 = y2 - h;
+          else y2 = y1 + h;
+        }
+        setDoc(D.update(d.base, d.id, { x: x1, y: y1, w: x2 - x1, h: y2 - y1 } as Partial<El>));
         break;
       }
       case "end": {
@@ -557,7 +578,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       }
       case "pen": {
         setDraft(null);
-        const pts = D.simplify(d.pts, 1.2 / view.k);
+        const pts = D.simplify(d.pts, 0.8 / view.k);
         if (pts.length < 2 && Math.hypot(d.pts[0].x - p.x, d.pts[0].y - p.y) < 1) pts.push({ x: pts[0].x + 0.1, y: pts[0].y });
         if (pts.length < 2) break;
         const el: El = { t: "pen", id: newId(), pts: pts.flatMap((q) => [Math.round(q.x * 10) / 10, Math.round(q.y * 10) / 10]), ...look({}) };
@@ -693,9 +714,9 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
   const bounds = (e: El) => D.boundsOf(doc, e, measure);
   const all = draft ? [...doc.els, draft] : doc.els;
   const nothing = doc.els.length === 0 && !draft;
-  const cursor = tool === "hand" || space ? "grab" : tool === "select" ? "default" : tool === "image" ? "copy" : "crosshair";
-  const handle = 9 / view.k;
-  const line = (pts: Pt[]) => pts.map((p) => `${p.x},${p.y}`).join(" ");
+  const cursor = tool === "hand" || space ? "grab" : tool === "select" ? (hover ? "move" : "default") : tool === "image" ? "copy" : "crosshair";
+  const handle = 10 / view.k;
+  const gridStep = 16 * view.k < 9 ? 64 : 16 * view.k < 14 ? 32 : 16;
   const ghost = (id: string) => (id === "draft" ? 0.55 : erasing.has(id) ? 0.2 : 1);
 
   function field(e: El, cls: string, css?: CSSProperties) {
@@ -730,10 +751,9 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       const ink = e.color ?? INK;
       const bg = e.fill ?? (dark ? ink : PAPER);
       const text = e.fill ? "#1e1e1e" : dark ? PAPER : INK;
-      const sw = (e.weight ?? 2) * 0.75;
+      const sw = e.weight ?? 2;
       const shaped = e.shape === "ellipse" || e.shape === "diamond";
       const dash = e.style === "dashed" ? "dashed" : "solid";
-      const shadow = e.style === "dashed" ? "none" : `3px 3px 0 ${ink}`;
       const first = e.title;
       return (
         <div
@@ -745,13 +765,12 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
             opacity: ghost(e.id),
             ...(e.shape === "diamond"
               ? {}
-              : { background: bg, border: `${sw}px ${dash} ${ink}`, boxShadow: shadow, borderRadius: e.shape === "ellipse" ? "50%" : 0 }),
+              : { background: bg, border: `${sw}px ${dash} ${ink}`, borderRadius: e.shape === "ellipse" ? "50%" : 10 }),
           }}
         >
           {e.shape === "diamond" && (
             <svg className="absolute inset-0 overflow-visible" width={e.w} height={e.h} aria-hidden>
-              {e.style !== "dashed" && <polygon points={`${e.w / 2 + 3},3 ${e.w + 3},${e.h / 2 + 3} ${e.w / 2 + 3},${e.h + 3} 3,${e.h / 2 + 3}`} fill={ink} />}
-              <polygon points={`${e.w / 2},0 ${e.w},${e.h / 2} ${e.w / 2},${e.h} 0,${e.h / 2}`} fill={bg} stroke={ink} strokeWidth={sw} strokeDasharray={dash === "dashed" ? "5 4" : undefined} />
+              <polygon points={`${e.w / 2},0 ${e.w},${e.h / 2} ${e.w / 2},${e.h} 0,${e.h / 2}`} fill={bg} stroke={ink} strokeWidth={sw} strokeLinejoin="round" strokeDasharray={dash === "dashed" ? "6 5" : undefined} />
             </svg>
           )}
           <div className={`relative ${shaped ? "w-full" : ""}`}>
@@ -769,8 +788,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
     }
     if (e.t === "sticky") {
       return (
-        <div key={e.id} className="absolute overflow-hidden" style={{ ...sizeCss(e), background: PAPER, border: `1.5px solid ${INK}`, boxShadow: `3px 3px 0 ${INK}`, opacity: ghost(e.id) }}>
-          <div className="dither-25 h-2.5 border-b" style={{ borderColor: INK }} />
+        <div key={e.id} className="absolute overflow-hidden rounded-md" style={{ ...sizeCss(e), background: "#ffec99", color: "#1e1e1e", boxShadow: "0 0 0 1px rgba(0,0,0,.08), 0 2px 8px rgba(0,0,0,.18)", opacity: ghost(e.id) }}>
           <div className="px-3.5 py-3">
             {editing ? field(e, "text-[15px] leading-[1.5] font-medium") : <div className="text-[15px] leading-[1.5] font-medium break-words whitespace-pre-wrap">{e.text}</div>}
           </div>
@@ -789,9 +807,9 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
     if (e.t === "image") {
       const src = imageUrl(e.blob);
       return src ? (
-        <img key={e.id} src={src} alt="" draggable={false} className="absolute" style={{ ...sizeCss(e), border: `1px solid ${INK}`, opacity: ghost(e.id) }} />
+        <img key={e.id} src={src} alt="" draggable={false} className="absolute" style={{ ...sizeCss(e), borderRadius: 6, boxShadow: "0 0 0 1px rgba(0,0,0,.12), 0 2px 8px rgba(0,0,0,.14)", opacity: ghost(e.id) }} />
       ) : (
-        <div key={e.id} className="absolute grid place-items-center font-mono text-[11px] text-muted" style={{ ...sizeCss(e), border: `1px dashed ${INK}` }}>
+        <div key={e.id} className="absolute grid place-items-center font-mono text-[11px] text-muted" style={{ ...sizeCss(e), borderRadius: 6, border: `1px dashed ${INK}` }}>
           loading image…
         </div>
       );
@@ -816,7 +834,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
 
   const row = (label: string, children: ReactNode) => (
     <div>
-      <div className="mb-1 font-mono text-[10.5px] tracking-wide text-muted uppercase">{label}</div>
+      <div className="mb-1 text-[12px] font-medium text-muted">{label}</div>
       <div className="flex flex-wrap items-center gap-0.5">{children}</div>
     </div>
   );
@@ -834,6 +852,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      onPointerLeave={() => setHover(null)}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
       onPaste={onPaste}
@@ -846,8 +865,8 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       className="relative h-full min-h-[60dvh] touch-none overflow-hidden bg-side outline-none select-none"
       style={{
         cursor,
-        backgroundImage: snapOn ? "radial-gradient(var(--color-hair) 1px, transparent 1.4px)" : undefined,
-        backgroundSize: `${16 * view.k}px ${16 * view.k}px`,
+        backgroundImage: snapOn ? "radial-gradient(color-mix(in srgb, var(--color-ink) 16%, transparent) 1px, transparent 1.4px)" : undefined,
+        backgroundSize: `${gridStep * view.k}px ${gridStep * view.k}px`,
         backgroundPosition: `${view.x}px ${view.y}px`,
       }}
     >
@@ -857,20 +876,24 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
             if (e.t === "pen") {
               const pts: Pt[] = [];
               for (let i = 0; i + 1 < e.pts.length; i += 2) pts.push({ x: e.pts[i], y: e.pts[i + 1] });
-              return <polyline key={e.id} points={line(pts)} opacity={ghost(e.id)} fill="none" stroke={e.color ?? INK} strokeWidth={(e.weight ?? 2) * 1.25} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />;
+              const d = D.smoothPath(pts);
+              return (
+                <g key={e.id} opacity={ghost(e.id)}>
+                  {(sel.includes(e.id) || hover === e.id) && <path d={d} fill="none" stroke={ACCENT} strokeOpacity={sel.includes(e.id) ? 0.28 : 0.16} strokeWidth={(e.weight ?? 2) * 1.25 + 8} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />}
+                  <path d={d} fill="none" stroke={e.color ?? INK} strokeWidth={(e.weight ?? 2) * 1.25} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                </g>
+              );
             }
             if (e.t !== "arrow") return null;
             const pts = D.arrowPath(draft?.id === e.id ? D.emptyDoc() : doc, e);
-            const a = pts[pts.length - 1], q = pts[pts.length - 2] ?? a;
-            const ang = Math.atan2(a.y - q.y, a.x - q.x);
-            const s = 8 + (e.weight ?? 2) * 1.5;
-            const tip = (da: number) => `${a.x - s * Math.cos(ang + da)},${a.y - s * Math.sin(ang + da)}`;
             const color = e.color ?? INK;
+            const w = e.weight ?? 2;
+            const path = D.roundedPath(pts);
             return (
               <g key={e.id} opacity={ghost(e.id)}>
-                {sel.includes(e.id) && <polyline points={line(pts)} fill="none" stroke={color} strokeOpacity={0.18} strokeWidth={9} vectorEffect="non-scaling-stroke" />}
-                <polyline points={line(pts)} fill="none" stroke={color} strokeWidth={e.weight ?? 2} strokeDasharray={e.dashed ? "7 5" : undefined} vectorEffect="non-scaling-stroke" />
-                {e.head && pts.length > 1 && <polygon points={`${a.x},${a.y} ${tip(0.45)} ${tip(-0.45)}`} fill={color} />}
+                {(sel.includes(e.id) || hover === e.id) && <path d={path} fill="none" stroke={ACCENT} strokeOpacity={sel.includes(e.id) ? 0.28 : 0.16} strokeWidth={w + 8} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />}
+                <path d={path} fill="none" stroke={color} strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={e.dashed ? "7 6" : undefined} vectorEffect="non-scaling-stroke" />
+                {e.head && pts.length > 1 && <path d={D.arrowHead(pts, w)} fill="none" stroke={color} strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />}
               </g>
             );
           })}
@@ -907,60 +930,69 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
           );
         })}
 
-        {/* selection */}
+        {/* hover and selection */}
+        {!draft && !drag.current && hover && !sel.includes(hover) && (() => {
+          const e = D.byId(doc, hover);
+          if (!e || e.t === "arrow" || e.t === "pen") return null;
+          const r = bounds(e), pad = 4 / view.k;
+          return <div className="absolute" style={{ left: r.x - pad, top: r.y - pad, width: r.w + pad * 2, height: r.h + pad * 2, outline: `${1.5 / view.k}px solid color-mix(in srgb, ${ACCENT} 45%, transparent)`, borderRadius: 6 / view.k }} />;
+        })()}
         {!draft &&
           selBounds.map(({ e, r }) => {
-            if (e.t === "arrow") return null;
+            if (e.t === "arrow" || e.t === "pen") return null;
             const pad = 5 / view.k;
-            return <div key={`s${e.id}`} className="absolute" style={{ left: r.x - pad, top: r.y - pad, width: r.w + pad * 2, height: r.h + pad * 2, outline: `${1 / view.k}px dashed ${INK}` }} />;
+            return <div key={`s${e.id}`} className="absolute" style={{ left: r.x - pad, top: r.y - pad, width: r.w + pad * 2, height: r.h + pad * 2, outline: `${1.5 / view.k}px solid ${ACCENT}`, borderRadius: 6 / view.k }} />;
           })}
-        {group && <div className="absolute" style={{ ...sizeCss({ x: group.x - 8 / view.k, y: group.y - 8 / view.k, w: group.w + 16 / view.k, h: group.h + 16 / view.k }), outline: `${1 / view.k}px solid ${INK}` }} />}
+        {group && <div className="absolute" style={{ ...sizeCss({ x: group.x - 10 / view.k, y: group.y - 10 / view.k, w: group.w + 20 / view.k, h: group.h + 20 / view.k }), outline: `${1.5 / view.k}px dashed ${ACCENT}`, borderRadius: 8 / view.k }} />}
         {resizable && !edit && !only?.locked &&
-          (["nw", "ne", "sw", "se"] as Corner[]).map((c) => (
-            <div
-              key={c}
-              data-corner={c}
-              className="pointer-events-auto absolute"
-              style={{
-                left: (c.includes("w") ? resizable.x : resizable.x + resizable.w) - handle / 2,
-                top: (c.includes("n") ? resizable.y : resizable.y + resizable.h) - handle / 2,
-                width: handle,
-                height: handle,
-                background: PAPER,
-                border: `${1.5 / view.k}px solid ${INK}`,
-                cursor: c === "nw" || c === "se" ? "nwse-resize" : "nesw-resize",
-              }}
-            />
-          ))}
+          (only?.t === "image" ? (["nw", "ne", "sw", "se"] as Corner[]) : (["nw", "n", "ne", "e", "se", "s", "sw", "w"] as Corner[])).map((c) => {
+            const pad = 5 / view.k;
+            const mid = (c.includes("e") || c.includes("w")) && !(c.includes("n") || c.includes("s")) ? "y" : (c.includes("n") || c.includes("s")) && !(c.includes("e") || c.includes("w")) ? "x" : null;
+            const cx = c.includes("w") ? resizable.x - pad : c.includes("e") ? resizable.x + resizable.w + pad : resizable.x + resizable.w / 2;
+            const cy = c.includes("n") ? resizable.y - pad : c.includes("s") ? resizable.y + resizable.h + pad : resizable.y + resizable.h / 2;
+            // edge handles are short bars, so they read as "stretch" rather than "scale"
+            const w = mid === "x" ? handle * 1.8 : handle, h = mid === "y" ? handle * 1.8 : handle;
+            if (mid === "x" && resizable.w < 56) return null;
+            if (mid === "y" && resizable.h < 56) return null;
+            return (
+              <div
+                key={c}
+                data-corner={c}
+                className="pointer-events-auto absolute"
+                style={{ left: cx - w / 2, top: cy - h / 2, width: w, height: h, background: PAPER, border: `${1.5 / view.k}px solid ${ACCENT}`, borderRadius: 3 / view.k, cursor: CURSOR[c] }}
+              />
+            );
+          })}
         {only?.t === "arrow" && !edit &&
           (["a", "b"] as const).map((w) => {
             const p = D.endPoint(doc, only[w]);
+            const sz = handle * 1.3;
             return (
               <div
                 key={w}
                 data-end={w}
                 className="pointer-events-auto absolute rounded-full"
-                style={{ left: p.x - handle / 1.6, top: p.y - handle / 1.6, width: handle * 1.25, height: handle * 1.25, background: PAPER, border: `${1.5 / view.k}px solid ${INK}`, cursor: "move" }}
+                style={{ left: p.x - sz / 2, top: p.y - sz / 2, width: sz, height: sz, background: PAPER, border: `${1.5 / view.k}px solid ${ACCENT}`, cursor: "move" }}
               />
             );
           })}
-        {marquee && <div className="absolute" style={{ ...sizeCss(marquee), border: `${1 / view.k}px dashed ${INK}`, background: "color-mix(in srgb, var(--color-ink) 6%, transparent)" }} />}
+        {marquee && <div className="absolute" style={{ ...sizeCss(marquee), border: `${1 / view.k}px solid ${ACCENT}`, background: `color-mix(in srgb, ${ACCENT} 10%, transparent)`, borderRadius: 2 / view.k }} />}
       </div>
 
       {/* tools */}
-      <div className="absolute top-3 left-1/2 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center overflow-x-auto border border-ink bg-paper p-0.5" style={{ boxShadow: `3px 3px 0 ${INK}` }} role="toolbar" aria-label="Drawing tools" onPointerDown={(e) => e.stopPropagation()}>
+      <div data-ui className={`absolute top-3 left-1/2 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto p-1 ${ISLAND}`} style={{ boxShadow: LIFT }} role="toolbar" aria-label="Drawing tools" onPointerDown={(e) => e.stopPropagation()}>
+        <Btn on={keepTool} label="Keep the tool after drawing (Q)" onClick={() => setKeepTool((k) => !k)}>
+          <Icon name="lock" />
+        </Btn>
+        <span aria-hidden className="mx-1 h-5 w-px bg-hair" />
         {TOOLS.map((t, i) => (
           <span key={t.tool} className="flex">
-            {(i === 2 || i === 8) && <span aria-hidden className="mx-0.5 my-1.5 w-px bg-hair" />}
-            <Btn on={tool === t.tool} label={`${t.label} (${t.key})`} onClick={() => (setTool(t.tool), t.tool === "image" && files.current?.click())}>
+            {(i === 2 || i === 8) && <span aria-hidden className="mx-1 my-2 w-px bg-hair" />}
+            <Btn on={tool === t.tool} hint={t.key} label={`${t.label} (${t.key})`} onClick={() => (setTool(t.tool), t.tool === "image" && files.current?.click())}>
               <Icon name={t.icon} />
             </Btn>
           </span>
         ))}
-        <span aria-hidden className="mx-0.5 my-1.5 w-px bg-hair" />
-        <Btn on={keepTool} label="Keep the tool after drawing (Q)" onClick={() => setKeepTool((k) => !k)}>
-          <Icon name="lock" />
-        </Btn>
       </div>
 
       {/* title */}
@@ -971,12 +1003,13 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
         onPointerDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.key === "Enter" && root.current?.focus()}
         placeholder="Untitled drawing"
-        className="absolute top-[58px] left-3 w-[min(220px,calc(100%-1.5rem))] truncate bg-transparent px-1 text-[15px] font-semibold tracking-[-0.01em] outline-none placeholder:text-muted/60 focus:bg-paper"
+        data-ui
+        className="absolute top-[68px] left-3 w-[min(220px,calc(100%-1.5rem))] truncate rounded-md bg-transparent px-2 py-1 text-[14px] font-semibold tracking-[-0.01em] outline-none placeholder:text-muted/60 hover:bg-hair/40 focus:bg-paper focus:ring-1 focus:ring-accent"
       />
 
       {/* properties */}
       {showPanel && (
-        <div className="absolute top-[92px] left-3 max-h-[calc(100%-170px)] w-[184px] space-y-3 overflow-y-auto border border-ink bg-paper p-2.5" style={{ boxShadow: `3px 3px 0 ${INK}` }} role="group" aria-label="Properties" onPointerDown={(e) => e.stopPropagation()}>
+        <div data-ui className={`absolute top-[108px] left-3 max-h-[calc(100%-180px)] w-[240px] space-y-3 overflow-y-auto p-3 ${ISLAND}`} style={{ boxShadow: LIFT }} role="group" aria-label="Properties" onPointerDown={(e) => e.stopPropagation()}>
           {colored &&
             row(
               "Stroke",
@@ -1119,18 +1152,18 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       )}
 
       {notice && (
-        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setNotice("")} className="absolute bottom-14 left-1/2 -translate-x-1/2 border border-ink bg-paper px-3 py-1.5 font-mono text-[12px]">
+        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setNotice("")} data-ui className={`absolute bottom-16 left-1/2 -translate-x-1/2 px-3.5 py-2 text-[13px] ${ISLAND}`} style={{ boxShadow: LIFT }}>
           {notice}
         </button>
       )}
 
       {/* zoom, history, grid, export */}
-      <div className="absolute bottom-3 left-3 flex items-center gap-2" onPointerDown={(e) => e.stopPropagation()}>
-        <div className="flex items-center border border-ink bg-paper">
+      <div data-ui className="absolute bottom-3 left-3 flex items-center gap-2" onPointerDown={(e) => e.stopPropagation()}>
+        <div className={`flex items-center p-0.5 ${ISLAND}`} style={{ boxShadow: LIFT }}>
           <Btn label="Zoom out (⌘-)" onClick={() => zoomBy(0.8)}>
             <Icon name="minus" />
           </Btn>
-          <button type="button" aria-label="Reset zoom to 100%" title="Reset zoom" onClick={() => setView((v) => D.zoomAt(v, 1, rectOfView().width / 2, rectOfView().height / 2))} className="h-8 min-w-12 px-2 font-mono text-[12px] hover:bg-hair/60">
+          <button type="button" aria-label="Reset zoom to 100%" title="Reset zoom" onClick={() => setView((v) => D.zoomAt(v, 1, rectOfView().width / 2, rectOfView().height / 2))} className="h-9 min-w-14 rounded-lg px-2 font-mono text-[12px] hover:bg-hair/60">
             {Math.round(view.k * 100)}%
           </button>
           <Btn label="Zoom in (⌘+)" onClick={() => zoomBy(1.25)}>
@@ -1140,7 +1173,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
             <Icon name="fit" />
           </Btn>
         </div>
-        <div className="flex items-center border border-ink bg-paper">
+        <div className={`flex items-center p-0.5 ${ISLAND}`} style={{ boxShadow: LIFT }}>
           <Btn label="Undo (⌘Z)" disabled={!hist.undo} onClick={doUndo}>
             <Icon name="undo" />
           </Btn>
@@ -1148,7 +1181,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
             <Icon name="redo" />
           </Btn>
         </div>
-        <div className="flex items-center border border-ink bg-paper">
+        <div className={`flex items-center p-0.5 ${ISLAND}`} style={{ boxShadow: LIFT }}>
           <Btn label="Snap to grid (G)" on={snapOn} onClick={() => setSnapOn((s) => !s)}>
             <Icon name="grid" />
           </Btn>

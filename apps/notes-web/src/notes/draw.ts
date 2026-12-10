@@ -183,6 +183,47 @@ export function arrowPath(d: Doc, a: Arrow): Pt[] {
   return route({ x: s.x, y: s.y }, s.side, { x: e.x, y: e.y }, e.side);
 }
 
+/** An SVG path through the points with each corner rounded off (radius `r`, less on short segments). */
+export function roundedPath(pts: Pt[], r = 10): string {
+  if (!pts.length) return "";
+  const f = (n: number) => Math.round(n * 100) / 100;
+  let d = `M${f(pts[0].x)} ${f(pts[0].y)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1], p1 = pts[i], p2 = pts[i + 1];
+    const l1 = Math.hypot(p1.x - p0.x, p1.y - p0.y), l2 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const k = Math.min(r, l1 / 2, l2 / 2);
+    if (k < 0.5) {
+      d += `L${f(p1.x)} ${f(p1.y)}`;
+      continue;
+    }
+    d += `L${f(p1.x + ((p0.x - p1.x) / l1) * k)} ${f(p1.y + ((p0.y - p1.y) / l1) * k)}Q${f(p1.x)} ${f(p1.y)} ${f(p1.x + ((p2.x - p1.x) / l2) * k)} ${f(p1.y + ((p2.y - p1.y) / l2) * k)}`;
+  }
+  const last = pts[pts.length - 1];
+  return pts.length > 1 ? `${d}L${f(last.x)} ${f(last.y)}` : d;
+}
+
+/** A smooth curve through a hand-drawn stroke: quadratic curves between the midpoints of its samples. */
+export function smoothPath(pts: Pt[]): string {
+  if (!pts.length) return "";
+  const f = (n: number) => Math.round(n * 100) / 100;
+  let d = `M${f(pts[0].x)} ${f(pts[0].y)}`;
+  for (let i = 1; i < pts.length - 1; i++) d += `Q${f(pts[i].x)} ${f(pts[i].y)} ${f((pts[i].x + pts[i + 1].x) / 2)} ${f((pts[i].y + pts[i + 1].y) / 2)}`;
+  const last = pts[pts.length - 1];
+  return pts.length > 1 ? `${d}L${f(last.x)} ${f(last.y)}` : d;
+}
+
+/** An open "V" arrowhead at the end of a path, as a stroked path (empty when the path has no direction). */
+export function arrowHead(pts: Pt[], weight = 2): string {
+  if (pts.length < 2) return "";
+  const a = pts[pts.length - 1];
+  let q = pts[pts.length - 2];
+  for (let i = pts.length - 2; i >= 0 && Math.hypot(a.x - q.x, a.y - q.y) < 1; i--) q = pts[i];
+  const ang = Math.atan2(a.y - q.y, a.x - q.x);
+  const s = 11 + weight * 1.5;
+  const wing = (da: number) => `${Math.round((a.x - s * Math.cos(ang + da)) * 100) / 100} ${Math.round((a.y - s * Math.sin(ang + da)) * 100) / 100}`;
+  return `M${wing(0.5)}L${Math.round(a.x * 100) / 100} ${Math.round(a.y * 100) / 100}L${wing(-0.5)}`;
+}
+
 /** Midpoint of the longest segment, where an arrow's label sits. */
 export function labelPoint(pts: Pt[]): Pt {
   let best = { len: -1, p: pts[0] ?? { x: 0, y: 0 } };
@@ -471,36 +512,33 @@ export function toSvg(d: Doc, pad = 24, images: (blob: string) => string | undef
       const dark = e.style === "dark";
       const ink = e.color ?? "#000";
       const fill = e.fill ?? (dark ? ink : "#fff");
-      const sw = (e.weight ?? 2) * 0.75;
-      const dash = e.style === "dashed" ? ' stroke-dasharray="5 4"' : "";
-      const shape = (dx: number, f: string, st: string) =>
-        e.shape === "ellipse" ? `<ellipse cx="${e.x + e.w / 2 + dx}" cy="${e.y + e.h / 2 + dx}" rx="${e.w / 2}" ry="${e.h / 2}" fill="${f}" ${st}/>`
-        : e.shape === "diamond" ? `<polygon points="${e.x + e.w / 2 + dx},${e.y + dx} ${e.x + e.w + dx},${e.y + e.h / 2 + dx} ${e.x + e.w / 2 + dx},${e.y + e.h + dx} ${e.x + dx},${e.y + e.h / 2 + dx}" fill="${f}" ${st}/>`
-        : `<rect x="${e.x + dx}" y="${e.y + dx}" width="${e.w}" height="${e.h}" fill="${f}" ${st}/>`;
-      if (e.style !== "dashed") parts.push(shape(3, ink, ""));
-      parts.push(shape(0, fill, `stroke="${ink}" stroke-width="${sw}"${dash}`));
+      const sw = e.weight ?? 2;
+      const dash = e.style === "dashed" ? ' stroke-dasharray="6 5"' : "";
+      const st = `stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round"${dash}`;
+      parts.push(
+        e.shape === "ellipse" ? `<ellipse cx="${e.x + e.w / 2}" cy="${e.y + e.h / 2}" rx="${e.w / 2}" ry="${e.h / 2}" fill="${fill}" ${st}/>`
+        : e.shape === "diamond" ? `<polygon points="${e.x + e.w / 2},${e.y} ${e.x + e.w},${e.y + e.h / 2} ${e.x + e.w / 2},${e.y + e.h} ${e.x},${e.y + e.h / 2}" fill="${fill}" ${st}/>`
+        : `<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="10" fill="${fill}" ${st}/>`,
+      );
       const cx = e.shape ? e.x + e.w / 2 : e.x + 16, anchorAttr = e.shape ? ' text-anchor="middle"' : "";
       const ty = e.shape ? e.y + e.h / 2 - (e.sub ? 14 : 8) : e.y + 6;
       const textInk = e.fill ? "#1e1e1e" : dark ? "#fff" : "#000";
       parts.push(lines(e.title, cx, ty, 16, `font-weight="600" fill="${textInk}"${anchorAttr}`));
       if (e.sub) parts.push(lines(e.sub, cx, ty + 24, 12, `fill="${e.fill ? "#444" : dark ? "#ddd" : "#666"}"${anchorAttr}`));
     } else if (e.t === "sticky") {
-      parts.push(`<rect x="${e.x + 3}" y="${e.y + 3}" width="${e.w}" height="${e.h}" fill="#000"/><rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="#fff" stroke="#000" stroke-width="1.5"/>`);
-      parts.push(lines(e.text, e.x + 14, e.y + 6, 15, 'fill="#000"'));
+      parts.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="6" fill="#ffec99" stroke="#00000022" stroke-width="1"/>`);
+      parts.push(lines(e.text, e.x + 14, e.y + 6, 15, 'fill="#1e1e1e"'));
     } else if (e.t === "text") {
       parts.push(lines(e.text, e.x, e.y - 2, TEXT_SIZES[e.size - 1], `fill="${e.color ?? "#000"}"${e.bold ? ' font-weight="700"' : ""}`));
     } else if (e.t === "pen") {
-      const p = e.pts.reduce<string[]>((o, n, i) => (i % 2 ? o : (o.push(`${n},${e.pts[i + 1]}`), o)), []);
-      parts.push(`<polyline points="${p.join(" ")}" fill="none" stroke="${e.color ?? "#000"}" stroke-width="${(e.weight ?? 2) * 1.25}" stroke-linejoin="round" stroke-linecap="round"/>`);
+      const p: Pt[] = [];
+      for (let i = 0; i + 1 < e.pts.length; i += 2) p.push({ x: e.pts[i], y: e.pts[i + 1] });
+      parts.push(`<path d="${smoothPath(p)}" fill="none" stroke="${e.color ?? "#000"}" stroke-width="${(e.weight ?? 2) * 1.25}" stroke-linejoin="round" stroke-linecap="round"/>`);
     } else if (e.t === "arrow") {
       const pts = arrowPath(d, e);
-      parts.push(`<polyline points="${pts.map((p) => `${p.x},${p.y}`).join(" ")}" fill="none" stroke="${e.color ?? "#000"}" stroke-width="${e.weight ?? 2}"${e.dashed ? ' stroke-dasharray="6 5"' : ""}/>`);
-      if (e.head && pts.length > 1) {
-        const p = pts[pts.length - 1], q = pts[pts.length - 2];
-        const a = Math.atan2(p.y - q.y, p.x - q.x);
-        const tip = (da: number) => `${p.x - 10 * Math.cos(a + da)},${p.y - 10 * Math.sin(a + da)}`;
-        parts.push(`<polygon points="${p.x},${p.y} ${tip(0.45)} ${tip(-0.45)}" fill="${e.color ?? "#000"}"/>`);
-      }
+      const ink = e.color ?? "#000", w = e.weight ?? 2;
+      parts.push(`<path d="${roundedPath(pts)}" fill="none" stroke="${ink}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"${e.dashed ? ' stroke-dasharray="7 6"' : ""}/>`);
+      if (e.head && pts.length > 1) parts.push(`<path d="${arrowHead(pts, w)}" fill="none" stroke="${ink}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`);
       if (e.label) {
         const m = labelPoint(pts);
         parts.push(`<text x="${m.x}" y="${m.y + 4}" font-size="12" text-anchor="middle" font-family="ui-monospace, monospace" paint-order="stroke" stroke="#fff" stroke-width="8">${esc(e.label)}</text>`);

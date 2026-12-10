@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   add, align, anchor, arrowPath, contentBounds, duplicate, emptyDoc, fitView, glue, hit, move, nearestSide, parse, remove, reorder, route, serialize,
-  simplify, distribute, group, restyle, ungroup, withGroups, textOf, toSvg, update, within, zoomAt, type Arrow, type Box, type Doc,
+  simplify, distribute, roundedPath, smoothPath, arrowHead, group, restyle, ungroup, withGroups, textOf, toSvg, update, within, zoomAt, type Arrow, type Box, type Doc,
 } from "./draw.ts";
 
 const box = (id: string, x: number, y: number, w = 160, h = 72): Box => ({ t: "box", id, x, y, w, h, title: id, sub: "", style: "plain" });
@@ -157,4 +157,18 @@ test("straight arrows are one segment; align and distribute", () => {
   const row = doc(box("a", 0, 0, 100), box("b", 150, 0, 100), box("c", 700, 0, 100));
   const out = distribute(row, ["a", "b", "c"], "x");
   assert.deepEqual(out.els.map((e) => (e as Box).x), [0, 350, 700]);
+});
+
+test("paths: elbows are rounded, strokes are smooth, heads are open", () => {
+  const elbow = roundedPath([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }], 10);
+  assert.equal(elbow, "M0 0L90 0Q100 0 100 10L100 100");
+  // a corner on a short segment only rounds as far as half of it
+  assert.match(roundedPath([{ x: 0, y: 0 }, { x: 8, y: 0 }, { x: 8, y: 50 }], 10), /^M0 0L4 0Q8 0 8 4L8 50$/);
+  assert.equal(roundedPath([{ x: 1, y: 2 }, { x: 5, y: 6 }]), "M1 2L5 6");
+  assert.equal(roundedPath([]), "");
+  assert.equal(smoothPath([{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 0 }]), "M0 0Q10 10 15 5L20 0");
+  assert.equal(smoothPath([{ x: 3, y: 4 }]), "M3 4");
+  const head = arrowHead([{ x: 0, y: 0 }, { x: 100, y: 0 }]);
+  assert.match(head, /^M[\d.-]+ [\d.-]+L100 0L[\d.-]+ [\d.-]+$/);
+  assert.equal(arrowHead([{ x: 0, y: 0 }]), "");
 });

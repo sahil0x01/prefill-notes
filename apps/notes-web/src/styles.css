@@ -6,6 +6,8 @@
   --color-side: #efede7;
   --color-muted: #5c5952;
   --color-hair: #d6d3cb;
+  /* the drawing board's selection and active-tool colour */
+  --color-accent: #6965db;
 
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
@@ -60,6 +62,7 @@ html[data-theme="dark"] {
   --color-side: #0e0e0e;
   --color-muted: #a09c92;
   --color-hair: #302f2c;
+  --color-accent: #a8a5ff;
 }
 html[data-theme="nord"] {
   color-scheme: dark;
@@ -68,6 +71,7 @@ html[data-theme="nord"] {
   --color-side: #272c36;
   --color-muted: #a3aec2;
   --color-hair: #444d5f;
+  --color-accent: #88c0d0;
 }
 html[data-theme="terminal"] {
   color-scheme: dark;
@@ -76,6 +80,7 @@ html[data-theme="terminal"] {
   --color-side: #060a06;
   --color-muted: #51a566;
   --color-hair: #1a3320;
+  --color-accent: #6ee787;
 }
 
 /* ── Loading: one dither animation for every wait ─────────────────────
