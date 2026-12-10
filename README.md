@@ -109,7 +109,7 @@ limit; shrinking and deleting are always allowed, even when full. Deleted record
 
 **The editor.** A TipTap rich text editor. The stored format is still plain markdown, so
 pages stay portable and old pages open unchanged: headings, bold, italic, strike, code and
-code blocks, links, bullet / numbered / task lists, quotes and rules, from a toolbar, the
+code blocks, links, bullet / numbered / task lists, quotes and rules. There is no toolbar: type `/` for a command menu (filters as you type, arrows and Enter to pick), use the
 usual shortcuts, or markdown typed inline. Only `http`, `https` and `mailto` links are live,
 and pasted or typed HTML is cut down to what the editor's schema allows. A change that
 arrives from another device replaces the open page. Search runs in the browser over the

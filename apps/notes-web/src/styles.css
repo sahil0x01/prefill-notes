@@ -128,6 +128,16 @@ html[data-theme="terminal"] {
   );
 }
 
+/* A tab: three 2px steps off each top corner, flat at the bottom. Nest two of these (the outer
+   one a colour, the inner one paper) to get a stepped outline. */
+@utility tab-notch {
+  clip-path: polygon(
+    0 100%, 0 6px, 2px 6px, 2px 4px, 4px 4px, 4px 2px, 6px 2px, 6px 0,
+    calc(100% - 6px) 0, calc(100% - 6px) 2px, calc(100% - 4px) 2px, calc(100% - 4px) 4px, calc(100% - 2px) 4px, calc(100% - 2px) 6px, 100% 6px,
+    100% 100%
+  );
+}
+
 /* Hard offset shadow that survives clip-path (put it on the wrapper). */
 @utility hard-shadow {
   filter: drop-shadow(4px 4px 0 var(--color-ink));

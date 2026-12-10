@@ -42,7 +42,7 @@ const ZONE_BOX: Record<Zone, string> = {
 
 function BarButton({ icon, label, onClick, disabled }: { icon: IconName; label: string; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void; disabled?: boolean }) {
   return (
-    <button type="button" aria-label={label} title={label} disabled={disabled} onClick={onClick} className="grid w-8 shrink-0 place-items-center text-muted hover:bg-hair hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted">
+    <button type="button" aria-label={label} title={label} disabled={disabled} onClick={onClick} className="grid w-8 shrink-0 place-items-center text-muted hover:bg-ink hover:text-paper disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted">
       <Icon name={icon} />
     </button>
   );
@@ -218,7 +218,9 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
       onPointerDownCapture={() => dispatch({ type: "focus", group: leaf.id })}
       className="@container flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <div className="flex h-9 shrink-0 bg-side">
+      <div className="relative flex h-10 shrink-0 bg-side">
+        {/* the rule under the tabs; the active tab covers it so the page looks joined to its tab */}
+        <span aria-hidden className={`absolute inset-x-0 bottom-0 h-[2px] ${focused ? "bg-ink" : "bg-muted"}`} />
         <div
           ref={strip}
           role="tablist"
@@ -234,7 +236,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
           onDragLeave={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setTabDrop(null);
           }}
-          className="flex min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="relative z-10 flex min-w-0 flex-1 items-stretch overflow-x-auto pl-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {tabs.map((id, i) => {
             const p = pages.get(id)!;
@@ -279,50 +281,59 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
                 onMouseDown={(e) => e.button === 1 && e.preventDefault()}
                 onKeyDown={(e) => tabKeys(e, id)}
                 onContextMenu={(e) => tabMenu(e, id)}
-                style={pinned ? undefined : { flex: "0 1 184px", minWidth: 96 }}
-                className={`group relative flex h-full shrink-0 cursor-pointer items-center border-r border-b border-hair text-[13px] outline-none select-none focus-visible:underline ${
-                  pinned ? "w-9 justify-center" : "gap-2 pr-1 pl-3"
-                } ${
-                  on
-                    ? `border-b-paper bg-paper text-ink ${focused ? "shadow-[inset_0_2px_0_var(--color-ink)]" : "shadow-[inset_0_2px_0_var(--color-muted)]"}`
-                    : "text-muted hover:bg-hair/40 hover:text-ink"
-                }`}
+                style={pinned ? { width: 40 } : { flex: "0 1 184px", minWidth: 100 }}
+                // the active tab stands tall and covers the rule; the others sit lower and shorter
+                className={`group relative -ml-[2px] flex shrink-0 cursor-pointer text-[13px] outline-none select-none first:ml-0 ${on ? "z-10" : "mt-[8px] mb-[2px] hover:mt-[6px]"}`}
               >
-                {tabDrop === i && <span aria-hidden className="absolute inset-y-0 left-0 z-10 w-0.5 bg-ink" />}
-                {tabDrop === i + 1 && i === tabs.length - 1 && <span aria-hidden className="absolute inset-y-0 right-0 z-10 w-0.5 bg-ink" />}
-                <Icon name={pinned ? "pin" : "file"} />
-                {!pinned && (
-                  <>
-                    <span className="min-w-0 flex-1 truncate">{name}</span>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={`Close ${name}`}
-                      title="Close (Alt W)"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        dispatch({ type: "close", group: leaf.id, page: id });
-                      }}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      className={`grid size-6 shrink-0 place-items-center hover:bg-hair ${on ? "" : "opacity-0 group-hover:opacity-100"}`}
-                    >
-                      <Icon name="x" />
-                    </button>
-                  </>
-                )}
+                {/* outer shape is the outline, the inner one is the face */}
+                <div className={`tab-notch flex h-full w-full px-[2px] pt-[2px] ${on ? (focused ? "bg-ink" : "bg-muted") : "bg-muted/60"}`}>
+                  <div
+                    className={`tab-notch relative flex h-full w-full items-center ${pinned ? "justify-center" : "gap-2 pr-1 pl-3"} ${
+                      on ? "bg-paper text-ink" : "bg-side text-muted group-hover:bg-paper group-hover:text-ink"
+                    }`}
+                  >
+                    {!on && (
+                      <span aria-hidden className="absolute inset-0 group-hover:hidden">
+                        <span className="dither-12 block h-full w-full opacity-50" />
+                      </span>
+                    )}
+                    {tabDrop === i && <span aria-hidden className="absolute inset-y-0 left-0 z-10 w-[3px] bg-ink" />}
+                    {tabDrop === i + 1 && i === tabs.length - 1 && <span aria-hidden className="absolute inset-y-0 right-0 z-10 w-[3px] bg-ink" />}
+                    <Icon name={pinned ? "pin" : "file"} className="relative" />
+                    {!pinned && (
+                      <>
+                        <span className="relative min-w-0 flex-1 truncate group-focus-visible:underline">{name}</span>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={`Close ${name}`}
+                          title="Close (Alt W)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            dispatch({ type: "close", group: leaf.id, page: id });
+                          }}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          className={`relative mr-1 grid size-6 shrink-0 place-items-center hover:bg-ink hover:text-paper ${on ? "" : "opacity-0 group-hover:opacity-100"}`}
+                        >
+                          <Icon name="x" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
               </div>
             );
           })}
-          <span data-fill="1" className="relative min-w-8 flex-1 border-b border-hair">
-            {tabDrop === tabs.length && tabs.length > 0 && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-ink" />}
+          <span data-fill="1" className="relative min-w-8 flex-1">
+            {tabDrop === tabs.length && tabs.length > 0 && <span aria-hidden className="absolute inset-y-2 left-0 w-[3px] bg-ink" />}
           </span>
         </div>
-        <div className="flex shrink-0 items-stretch border-b border-l border-hair">
+        <div className="relative z-10 flex shrink-0 items-stretch gap-px px-1 pt-1.5 pb-[4px]">
           <BarButton icon="plus" label="New page (Alt N)" onClick={() => { dispatch({ type: "focus", group: leaf.id }); ctx.onNewPage(); }} />
           {/* the split buttons give way to the More menu in narrow panes */}
           <span className="hidden @md:contents">
-            <BarButton icon="split-right" label="Split right (Ctrl \)" disabled={!leaf.active || !canSplit} onClick={() => split("right")} />
-            <BarButton icon="split-down" label="Split down (Ctrl Shift \)" disabled={!leaf.active || !canSplit} onClick={() => split("bottom")} />
+            <BarButton icon="split-right" label={"Split right (Ctrl \\)"} disabled={!leaf.active || !canSplit} onClick={() => split("right")} />
+            <BarButton icon="split-down" label={"Split down (Ctrl Shift \\)"} disabled={!leaf.active || !canSplit} onClick={() => split("bottom")} />
           </span>
           <BarButton icon="more" label="More" onClick={moreMenu} />
         </div>
