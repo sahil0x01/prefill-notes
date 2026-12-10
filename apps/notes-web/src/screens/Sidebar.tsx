@@ -73,6 +73,7 @@ export function Sidebar({
   onOpenSide,
   onExportPage,
   reveal,
+  onCollapse,
 }: {
   notes: Notes;
   activeId: string | null;
@@ -81,6 +82,7 @@ export function Sidebar({
   onExportPage: (p: Entry<Page>) => void;
   /** Ask to show a page in the tree: open its folders and scroll to it. */
   reveal: { id: string; n: number } | null;
+  onCollapse: () => void;
 }) {
   const folders = notes.notebooks;
   const pages = notes.pages;
@@ -370,6 +372,7 @@ export function Sidebar({
         <span className="flex">
           <IconBtn icon="file-plus" label="New page" onClick={() => startCreate(null, "page")} />
           <IconBtn icon="folder-plus" label="New folder" onClick={() => startCreate(null, "folder")} />
+          <IconBtn icon="sidebar" label="Hide the sidebar (Alt B)" onClick={onCollapse} />
         </span>
       </div>
 

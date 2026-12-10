@@ -17,7 +17,7 @@ const MB = 1024 * 1024;
 
 const LAYOUT_KEY = "prefill-notes-layout"; // open tabs and splits: page ids only
 const SIDEBAR_KEY = "prefill-notes-sidebar";
-const SIDEBAR_MIN = 200;
+const SIDEBAR_MIN = 240;
 const SIDEBAR_MAX = 520;
 const SIDEBAR_DEFAULT = 272;
 const clampSidebar = (n: number) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(n)));
@@ -140,6 +140,7 @@ export function Shell({
   const open = (id: string) => dispatch({ type: "open", page: id });
   const openSide = (id: string) => dispatch({ type: "openSide", page: id, id: crypto.randomUUID() });
   const newPage = () => open(notes.createPage(""));
+  const toggleSidebar = () => setSidebar((x) => ({ ...x, open: !x.open }));
   const showInSidebar = (id: string) => {
     setSidebar((s) => ({ ...s, open: true }));
     setReveal({ id, n: Date.now() });
@@ -227,7 +228,7 @@ export function Shell({
         className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden"
       >
         <div className={`relative flex flex-col md:w-[var(--sb)] md:shrink-0 ${sidebar.open ? "" : "hidden"}`}>
-          <Sidebar notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} reveal={reveal} />
+          <Sidebar notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} reveal={reveal} onCollapse={toggleSidebar} />
           <div className="absolute inset-y-0 right-0 z-30 hidden md:block">
             <Sash
               vertical
@@ -246,13 +247,13 @@ export function Shell({
         </div>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <Workspace
-            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onReveal: showInSidebar, onExport: exportPage }}
+            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar }}
           />
         </main>
       </div>
 
       <footer className="flex h-8 shrink-0 items-stretch overflow-hidden border-t border-hair bg-side font-mono text-[12px] whitespace-nowrap [&>*]:shrink-0 [&>.crumb]:shrink">
-        <Cell icon="sidebar" label={`${sidebar.open ? "Hide" : "Show"} the sidebar (Alt B)`} onClick={() => setSidebar((x) => ({ ...x, open: !x.open }))} />
+        <Cell icon="sidebar" label={`${sidebar.open ? "Hide" : "Show"} the sidebar (Alt B)`} onClick={toggleSidebar} />
         <span role="status" aria-live="polite" title={saveText} className="flex w-10 items-center justify-center bg-ink text-paper">
           {saving ? <Dither className="size-4 [--px:2px]" /> : <Icon name={notes.save.kind === "saved" ? "check" : "alert"} />}
           <span className="sr-only">{saveText}</span>
