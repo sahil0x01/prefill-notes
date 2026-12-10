@@ -107,6 +107,15 @@ the ciphertext bytes, checked under a row lock so two writes can't both squeeze 
 limit; shrinking and deleting are always allowed, even when full. Deleted records keep a row
 (so other devices hear about it) but drop their bytes.
 
+**The editor.** Pages are markdown: headings, bold, italic, strike, code and fenced code,
+links, bullet / numbered / task lists, quotes and rules. A Write / Read switch toggles
+between the text and the rendered page; ticking a task in Read writes back into the text.
+Shortcuts: Ctrl/⌘ B, I, E (code) and K (link); Enter continues a list and ends it on an empty
+item; Tab / Shift+Tab nest a list line. The renderer builds React elements directly (no HTML
+strings), so a note can't inject markup, and only `http`, `https` and `mailto` links are
+live. Search runs in the browser over the decrypted notes, so the server never sees a query.
+A page can be moved between notebooks from its header.
+
 **Recovery and password changes.** Nothing a person owns is encrypted with the password
 directly, so neither needs a re-encryption: the account key is just wrapped again.
 

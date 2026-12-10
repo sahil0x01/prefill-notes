@@ -179,7 +179,7 @@ export function useNotes(onUsage: (bytes: number) => void) {
     create({ type: "page", notebook, title: "", body: "", created: Date.now(), updated: Date.now() });
 
   const renameNotebook = (id: string, name: string) => edit<Notebook>(id, (n) => ({ ...n, name }));
-  const editPage = (id: string, patch: Partial<Pick<Page, "title" | "body">>) =>
+  const editPage = (id: string, patch: Partial<Pick<Page, "title" | "body" | "notebook">>) =>
     edit<Page>(id, (p) => ({ ...p, ...patch, updated: Date.now() }));
 
   /** Delete records (a page, or a notebook and its pages). Never-saved ones just disappear. */

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import type { Me } from "../api";
-import { useNotes, type SaveState } from "../notes/store";
+import { useNotes } from "../notes/store";
 import type { Entry, Notebook, Page } from "../notes/types";
 import { Logo } from "../ui";
+import { Editor } from "./Editor";
 
 const MB = 1024 * 1024;
 
@@ -37,19 +38,6 @@ function StorageBar({ used, limit }: { used: number; limit: number }) {
 /** Each notebook gets a dither pattern for a cover swatch. */
 const COVERS = ["dither-25", "dither-50", "dither-12", "dither-lines", "dither-diag", ""];
 
-function saveLabel(s: SaveState): string {
-  switch (s.kind) {
-    case "saved":
-      return "Saved · encrypted on this device";
-    case "saving":
-      return "Saving…";
-    case "offline":
-      return "Offline · will retry";
-    case "error":
-      return s.message;
-  }
-}
-
 export function Shell({
   me,
   onLogout,
@@ -65,6 +53,7 @@ export function Shell({
   const [selected, setSelected] = useState<string | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [naming, setNaming] = useState(false);
+  const [query, setQuery] = useState("");
   const { plan } = me;
 
   const pagesByNotebook = useMemo(() => {
@@ -77,6 +66,24 @@ export function Shell({
   const notebookIds = new Set(notes.notebooks.map((n) => n.id));
   const orphans = notes.pages.filter((p) => !notebookIds.has(p.data.notebook));
   const page = notes.pages.find((p) => p.id === selected) ?? null;
+
+  // Search runs here, on the decrypted notes in memory. Nothing about it leaves the browser.
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    const names = new Map(notes.notebooks.map((n) => [n.id, n.data.name]));
+    return notes.pages
+      .map((p) => {
+        const inTitle = p.data.title.toLowerCase().includes(q);
+        const at = p.data.body.toLowerCase().indexOf(q);
+        if (!inTitle && at === -1) return null;
+        const from = Math.max(0, at - 30);
+        const snippet = at === -1 ? "" : (from > 0 ? "…" : "") + p.data.body.slice(from, at + q.length + 50).replace(/\s+/g, " ");
+        return { page: p, snippet, notebook: names.get(p.data.notebook) ?? "Unfiled", rank: inTitle ? 0 : 1 };
+      })
+      .filter((r): r is NonNullable<typeof r> => r !== null)
+      .sort((a, b) => a.rank - b.rank || b.page.data.updated - a.page.data.updated);
+  }, [query, notes.pages, notes.notebooks]);
 
   function addNotebook(name: string) {
     const id = notes.createNotebook(name.trim() || "Untitled notebook");
@@ -127,7 +134,43 @@ export function Shell({
           <Logo />
         </div>
 
-        <nav aria-label="Notebooks" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        <div className="shrink-0 px-4 pb-2">
+          <input
+            type="search"
+            aria-label="Search your notes"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+            placeholder="Search"
+            className="h-8 w-full border border-hair bg-paper px-2.5 text-[13.5px] outline-none placeholder:text-muted focus:border-ink"
+          />
+        </div>
+
+        {results && (
+          <nav aria-label="Search results" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+            <p className="px-2 py-1 text-[12px] text-muted">
+              {results.length} result{results.length === 1 ? "" : "s"}
+            </p>
+            <ul>
+              {results.map(({ page: p, snippet, notebook }) => (
+                <li key={p.id}>
+                  <button
+                    onClick={() => {
+                      setSelected(p.id);
+                      setQuery("");
+                    }}
+                    className="block w-full px-2 py-1.5 text-left hover:bg-hair/40"
+                  >
+                    <span className="block truncate text-[13.5px] font-medium">{p.data.title || "Untitled"}</span>
+                    <span className="block truncate text-[12px] text-muted">{snippet || notebook}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
+
+        <nav aria-label="Notebooks" hidden={!!results} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           <div className="mb-1 flex items-center justify-between px-2 pt-1 text-[12px] text-muted">
             <span>Notebooks</span>
             <button onClick={() => setNaming(true)} className="font-medium text-ink underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
@@ -239,7 +282,7 @@ export function Shell({
 
       <main className="min-w-0">
         {page ? (
-          <Editor key={page.id} page={page} save={notes.save} onChange={(patch) => notes.editPage(page.id, patch)} onDelete={() => removePage(page)} />
+          <Editor key={page.id} page={page} notebooks={notes.notebooks} save={notes.save} onChange={(patch) => notes.editPage(page.id, patch)} onDelete={() => removePage(page)} />
         ) : (
           <div className="grid min-h-[50dvh] place-items-center px-6 text-center md:min-h-dvh">
             <div className="max-w-[360px]">
@@ -307,51 +350,5 @@ function NameInput({ onSubmit, onCancel }: { onSubmit: (name: string) => void; o
         />
       </div>
     </form>
-  );
-}
-
-function Editor({
-  page,
-  save,
-  onChange,
-  onDelete,
-}: {
-  page: Entry<Page>;
-  save: SaveState;
-  onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void;
-  onDelete: () => void;
-}) {
-  const title = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    // A brand-new page starts at the title.
-    if (!page.data.title && !page.data.body) title.current?.focus();
-  }, [page.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  return (
-    <article className="mx-auto max-w-[740px] px-6 py-8 sm:px-10 sm:py-12">
-      <div className="mb-6 flex items-center justify-between gap-4 text-[12.5px] text-muted">
-        <span role="status" aria-live="polite" className={save.kind === "error" ? "text-ink" : ""}>
-          {saveLabel(save)}
-        </span>
-        <button onClick={onDelete} className="underline decoration-hair decoration-2 underline-offset-4 hover:text-ink hover:decoration-ink">
-          Delete page
-        </button>
-      </div>
-      <input
-        ref={title}
-        aria-label="Page title"
-        value={page.data.title}
-        onChange={(e) => onChange({ title: e.target.value })}
-        placeholder="Untitled"
-        className="w-full bg-transparent text-[32px] leading-tight font-semibold tracking-[-0.025em] outline-none placeholder:text-muted/50"
-      />
-      <textarea
-        aria-label="Page text"
-        value={page.data.body}
-        onChange={(e) => onChange({ body: e.target.value })}
-        placeholder="Start writing…"
-        className="mt-5 min-h-[60dvh] w-full resize-none bg-transparent text-[16.5px] leading-[1.7] outline-none placeholder:text-muted/50"
-      />
-    </article>
   );
 }
