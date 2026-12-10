@@ -113,12 +113,24 @@ code blocks, links, bullet / numbered / task lists, quotes and rules, from a too
 usual shortcuts, or markdown typed inline. Only `http`, `https` and `mailto` links are live,
 and pasted or typed HTML is cut down to what the editor's schema allows. A change that
 arrives from another device replaces the open page. Search runs in the browser over the
-decrypted notes, so the server never sees a query. Drag a page onto a notebook in the
-sidebar to move it. Export downloads a page, or everything, as markdown, built in the
+decrypted notes, so the server never sees a query. Export downloads a page, or everything, as markdown, built in the
 browser.
 
+**Folders, tabs and splits.** The sidebar is a tree of folders nested to any depth, with pages
+inside them or at the top level. Right-click anywhere (a folder, a page, empty space) for
+new page / new folder / rename / duplicate / export / delete; names are typed in place, F2
+renames and Del deletes. Drag pages and folders onto a folder (or empty space for the top
+level) to move them; dropping a folder into itself is refused. Opened pages become tabs.
+Split a tab right or down (Ctrl/⌘ \\, or the tab bar), up to four groups, drag tabs between
+groups or to reorder, middle-click or Alt W to close. Only the open tabs are kept in memory;
+there are no resizable dividers yet.
+
+**Pixel icons.** Controls are icons, not words: 8x8 bitmaps written as text in
+`src/icons-art.ts`, drawn crisp in the current text colour. Every one keeps a `title` and
+`aria-label`. Add one by adding a block of eight 8-character rows.
+
 **Status bar.** Like nvim, the bottom line carries everything that is state rather than
-content: save state (SAVED / SAVING / OFFLINE / ERROR), notebook › page, word count, page
+content: save state (SAVED / SAVING / OFFLINE / ERROR), folder › page, word count, page
 export and delete, storage, theme, account and log out. The top of the page stays empty.
 
 **Themes.** Auto (follows the system), Paper, Sepia, Dark, Nord and Terminal. A theme only

@@ -173,10 +173,17 @@ export function useNotes(onUsage: (bytes: number) => void) {
     return id;
   }
 
-  const createNotebook = (name: string) =>
-    create({ type: "notebook", name, cover: Math.floor(Math.random() * 6), created: Date.now() });
-  const createPage = (notebook: string) =>
-    create({ type: "page", notebook, title: "", body: "", created: Date.now(), updated: Date.now() });
+  /** A folder, at the top level or inside another folder. */
+  const createNotebook = (name: string, parent: string | null = null) =>
+    create({ type: "notebook", name, cover: 0, created: Date.now(), parent });
+  /** A page in a folder, or at the top level when `notebook` is "". */
+  const createPage = (notebook: string, title = "", body = "") =>
+    create({ type: "page", notebook, title, body, created: Date.now(), updated: Date.now() });
+  const moveNotebook = (id: string, parent: string | null) => edit<Notebook>(id, (n) => ({ ...n, parent }));
+  const duplicatePage = (id: string): string | null => {
+    const e = entries.current.get(id);
+    return e && e.data.type === "page" ? createPage(e.data.notebook, `${e.data.title || "Untitled"} copy`, e.data.body) : null;
+  };
 
   const renameNotebook = (id: string, name: string) => edit<Notebook>(id, (n) => ({ ...n, name }));
   const editPage = (id: string, patch: Partial<Pick<Page, "title" | "body" | "notebook">>) =>
@@ -219,6 +226,8 @@ export function useNotes(onUsage: (bytes: number) => void) {
     createNotebook,
     createPage,
     renameNotebook,
+    moveNotebook,
+    duplicatePage,
     editPage,
     remove,
   };

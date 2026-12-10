@@ -4,9 +4,10 @@ import { Markdown } from "@tiptap/markdown";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
 import { useEffect, useRef } from "react";
+import { Icon, type IconName } from "../icons";
 import type { Entry, Page } from "../notes/types";
 
-type Tool = { label: string; title: string; run: (e: TipTap) => void; active?: (e: TipTap) => boolean; can?: (e: TipTap) => boolean };
+type Tool = { icon: IconName; title: string; run: (e: TipTap) => void; active?: (e: TipTap) => boolean; can?: (e: TipTap) => boolean };
 
 function setLink(e: TipTap) {
   const previous = e.getAttributes("link").href as string | undefined;
@@ -16,27 +17,34 @@ function setLink(e: TipTap) {
   else e.chain().focus().extendMarkRange("link").setLink({ href: url.trim() }).run();
 }
 
+const heading = (level: 1 | 2 | 3): Tool => ({
+  icon: `h${level}`,
+  title: `Heading ${level}`,
+  run: (e) => e.chain().focus().toggleHeading({ level }).run(),
+  active: (e) => e.isActive("heading", { level }),
+});
+
 const TOOLS: (Tool | "sep")[] = [
-  { label: "H1", title: "Heading 1", run: (e) => e.chain().focus().toggleHeading({ level: 1 }).run(), active: (e) => e.isActive("heading", { level: 1 }) },
-  { label: "H2", title: "Heading 2", run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run(), active: (e) => e.isActive("heading", { level: 2 }) },
-  { label: "H3", title: "Heading 3", run: (e) => e.chain().focus().toggleHeading({ level: 3 }).run(), active: (e) => e.isActive("heading", { level: 3 }) },
+  heading(1),
+  heading(2),
+  heading(3),
   "sep",
-  { label: "B", title: "Bold (Ctrl/⌘ B)", run: (e) => e.chain().focus().toggleBold().run(), active: (e) => e.isActive("bold") },
-  { label: "I", title: "Italic (Ctrl/⌘ I)", run: (e) => e.chain().focus().toggleItalic().run(), active: (e) => e.isActive("italic") },
-  { label: "S", title: "Strikethrough", run: (e) => e.chain().focus().toggleStrike().run(), active: (e) => e.isActive("strike") },
-  { label: "<>", title: "Code (Ctrl/⌘ E)", run: (e) => e.chain().focus().toggleCode().run(), active: (e) => e.isActive("code") },
-  { label: "Link", title: "Link (Ctrl/⌘ K)", run: setLink, active: (e) => e.isActive("link") },
+  { icon: "bold", title: "Bold (Ctrl/⌘ B)", run: (e) => e.chain().focus().toggleBold().run(), active: (e) => e.isActive("bold") },
+  { icon: "italic", title: "Italic (Ctrl/⌘ I)", run: (e) => e.chain().focus().toggleItalic().run(), active: (e) => e.isActive("italic") },
+  { icon: "strike", title: "Strikethrough", run: (e) => e.chain().focus().toggleStrike().run(), active: (e) => e.isActive("strike") },
+  { icon: "code", title: "Code (Ctrl/⌘ E)", run: (e) => e.chain().focus().toggleCode().run(), active: (e) => e.isActive("code") },
+  { icon: "link", title: "Link (Ctrl/⌘ K)", run: setLink, active: (e) => e.isActive("link") },
   "sep",
-  { label: "• List", title: "Bullet list", run: (e) => e.chain().focus().toggleBulletList().run(), active: (e) => e.isActive("bulletList") },
-  { label: "1. List", title: "Numbered list", run: (e) => e.chain().focus().toggleOrderedList().run(), active: (e) => e.isActive("orderedList") },
-  { label: "☐ Tasks", title: "Task list", run: (e) => e.chain().focus().toggleTaskList().run(), active: (e) => e.isActive("taskList") },
+  { icon: "list-ul", title: "Bullet list", run: (e) => e.chain().focus().toggleBulletList().run(), active: (e) => e.isActive("bulletList") },
+  { icon: "list-ol", title: "Numbered list", run: (e) => e.chain().focus().toggleOrderedList().run(), active: (e) => e.isActive("orderedList") },
+  { icon: "tasks", title: "Task list", run: (e) => e.chain().focus().toggleTaskList().run(), active: (e) => e.isActive("taskList") },
   "sep",
-  { label: "❝", title: "Quote", run: (e) => e.chain().focus().toggleBlockquote().run(), active: (e) => e.isActive("blockquote") },
-  { label: "{ }", title: "Code block", run: (e) => e.chain().focus().toggleCodeBlock().run(), active: (e) => e.isActive("codeBlock") },
-  { label: "—", title: "Divider", run: (e) => e.chain().focus().setHorizontalRule().run() },
+  { icon: "quote", title: "Quote", run: (e) => e.chain().focus().toggleBlockquote().run(), active: (e) => e.isActive("blockquote") },
+  { icon: "code-block", title: "Code block", run: (e) => e.chain().focus().toggleCodeBlock().run(), active: (e) => e.isActive("codeBlock") },
+  { icon: "rule", title: "Divider", run: (e) => e.chain().focus().setHorizontalRule().run() },
   "sep",
-  { label: "↶", title: "Undo (Ctrl/⌘ Z)", run: (e) => e.chain().focus().undo().run(), can: (e) => e.can().undo() },
-  { label: "↷", title: "Redo (Ctrl/⌘ Shift Z)", run: (e) => e.chain().focus().redo().run(), can: (e) => e.can().redo() },
+  { icon: "undo", title: "Undo (Ctrl/⌘ Z)", run: (e) => e.chain().focus().undo().run(), can: (e) => e.can().undo() },
+  { icon: "redo", title: "Redo (Ctrl/⌘ Shift Z)", run: (e) => e.chain().focus().redo().run(), can: (e) => e.can().redo() },
 ];
 
 export function Editor({ page, onChange }: { page: Entry<Page>; onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void }) {
@@ -78,9 +86,13 @@ export function Editor({ page, onChange }: { page: Entry<Page>; onChange: (patch
     editor.commands.setContent(body, { contentType: "markdown", emitUpdate: false });
   }, [body, editor]);
 
+  const placed = useRef(false);
   useEffect(() => {
-    if (!page.data.title && !page.data.body) title.current?.focus();
-  }, [page.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (placed.current || !editor) return;
+    placed.current = true;
+    if (!page.data.title) title.current?.focus();
+    else if (!page.data.body) editor.commands.focus("start");
+  }, [editor]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!editor) return;
@@ -127,11 +139,9 @@ export function Editor({ page, onChange }: { page: Entry<Page>; onChange: (patch
                 // keep the editor's selection: don't let the button take focus on press
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => t.run(editor)}
-                className={`grid h-7 min-w-7 place-items-center px-1.5 text-[12.5px] disabled:opacity-30 ${
-                  t.active?.(editor) ? "bg-ink text-paper" : "hover:bg-hair"
-                } ${t.label === "B" ? "font-bold" : t.label === "I" ? "italic" : t.label === "S" ? "line-through" : ""}`}
+                className={`grid size-8 place-items-center disabled:opacity-30 ${t.active?.(editor) ? "bg-ink text-paper" : "hover:bg-hair"}`}
               >
-                {t.label}
+                <Icon name={t.icon} />
               </button>
             ),
           )}

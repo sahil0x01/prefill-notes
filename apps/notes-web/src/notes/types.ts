@@ -5,6 +5,8 @@ export type Notebook = {
   /** Index into the cover patterns. */
   cover: number;
   created: number;
+  /** The folder this one sits in; absent or null means top level. */
+  parent?: string | null;
 };
 
 export type Page = {
