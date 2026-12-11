@@ -17,7 +17,10 @@ notes.prefill.here {
 
 	# Bugsink's ingest endpoints (/api/<project>/envelope/). Its own screens live on their own host.
 	handle_path /bugs/* {
-		reverse_proxy bugsink:8000
+		reverse_proxy bugsink:8000 {
+			# Bugsink only answers to its own address.
+			header_up Host {$ERRORS_ADDRESS:errors.prefill.here}
+		}
 	}
 
 	@landing_files path /landing-assets/* /demo/*
