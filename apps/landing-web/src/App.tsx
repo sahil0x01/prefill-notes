@@ -178,16 +178,16 @@ function DemoVideo() {
   return (
     <video
       ref={ref}
-      className="block aspect-[1440/900] w-full bg-paper"
-      poster="/demo/notes-demo-poster.jpg"
+      className="block aspect-[16/9] w-full bg-paper"
+      poster="/demo/hero-poster.jpg"
       muted
       loop
       playsInline
       preload="metadata"
-      aria-label="prefill Notes demo: opening a notebook, writing a page with an embedded canvas, saving it, searching, drawing on a canvas, and the same notebook as the server sees it"
+      aria-label="prefill Notes in use: writing a page, drawing a diagram and embedding it in the page, highlighting a PDF, searching, switching themes, and the same notes as the server sees them"
     >
-      <source src="/demo/notes-demo.webm" type="video/webm" />
-      <source src="/demo/notes-demo.mp4" type="video/mp4" />
+      <source src="/demo/hero.webm" type="video/webm" />
+      <source src="/demo/hero.mp4" type="video/mp4" />
     </video>
   );
 }
