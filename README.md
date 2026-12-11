@@ -329,24 +329,24 @@ psql "$DATABASE_URL" -c "\copy (select email, plan, created_at from prefill_note
 
 ## Deploy
 
-Production runs on the prefill VPS, next to the code and track stacks, at two hosts:
-<https://notes.prefill.here> (landing page) and <https://app.notes.prefill.here>
-(the Notes app and its API). Add an A/AAAA record for the app host before the first deploy.
-Notes brings no Caddy or Postgres of its own:
+Production runs on the prefill VPS, next to the code and track stacks, on one host,
+<https://notes.prefill.here>: the landing page at `/` for visitors, the Notes app (`/login`,
+`/signup`, and `/` once signed in) and its API under `/api`. Add an A/AAAA record for that host
+before the first deploy. Notes brings no Caddy or Postgres of its own:
 
 - `deploy/compose.prod.yml` runs `notes-web` (the landing page), `notes-app` (the
   Notes app) and `notes-api` on the code stack's network, `prefill-code-prod_default`.
   The two web containers are static files behind a small Caddy each; the app's has a
   stricter CSP (`deploy/app.Caddyfile`) that allows WebAssembly for libsodium.
 - The shared Caddy (`/opt/prefill-code/Caddyfile`) terminates HTTPS and routes
-  the app host's `/api/*` to `notes-api` and the rest to `notes-app`. The landing host
-  only forwards `/api/health`, so the account endpoints aren't reachable
-  there. The site blocks are in `deploy/shared-caddy.Caddyfile`.
+  `/api/*` to `notes-api`, `/bugs/*` to Bugsink's ingest, the landing page's own files
+  (`/landing-assets/*`, `/demo/*`) and `/` for people without a session cookie to `notes-web`,
+  and everything else to `notes-app`. The site block is in `deploy/shared-caddy.Caddyfile`.
 - Accounts and the waitlist are stored in schema `prefill_notes` of the shared Postgres.
 
 On the server, `/opt/prefill-notes/.env` (mode 600) holds
 `DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill` and
-`AUTH_SECRET` (`openssl rand -base64 32`), `APP_URL=https://app.notes.prefill.here`,
+`AUTH_SECRET` (`openssl rand -base64 32`), `APP_URL=https://notes.prefill.here`,
 `RESEND_API_KEY` and `MAIL_FROM` (the sending domain verified in Resend). The API refuses to
 start without a way to send mail. Add the `POLAR_*` settings above to turn on paid plans.
 
@@ -354,13 +354,14 @@ start without a way to send mail. Add the `POLAR_*` settings above to turn on pa
 cd /opt/prefill-notes && git pull --ff-only
 docker compose --env-file .env -f deploy/compose.prod.yml up -d --build
 curl -fsS https://notes.prefill.here/api/health
-curl -fsS https://app.notes.prefill.here/api/health
 ```
 
 **Error tracking.** Point it at Bugsink (or Sentry) and uncaught errors, panics, failed
 requests and anything the API logs at `error` arrive as reports. Set `SENTRY_DSN` for the API,
 and `VITE_SENTRY_DSN` plus `TRACKER_ORIGIN` for the app (the DSN is baked into the app image, so
-rebuild it; `TRACKER_ORIGIN` is the tracker's address, added to the page's CSP). Unset, nothing
+rebuild it; leave `TRACKER_ORIGIN` empty when the DSN is on the app's own host, as in production, where
+the shared Caddy forwards `/bugs/*` to Bugsink, so the DSN is `https://<key>@notes.prefill.here/bugs/<id>`;
+otherwise it is the tracker's address, added to the page's CSP). Unset, nothing
 is sent and nothing extra is loaded. Reports never contain note text, titles, file names, keys,
 request bodies, cookies, query strings, IP addresses or emails: only the error, its stack, the
 route (ids replaced by `:id`), the app version and an anonymous account id. Every API response

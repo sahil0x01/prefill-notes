@@ -189,7 +189,7 @@ fn mail_config(require_verification: bool) -> anyhow::Result<(mail::Mailer, Stri
     let app_url = std::env::var("APP_URL").unwrap_or_default().trim_end_matches('/').to_owned();
     anyhow::ensure!(
         app_url.starts_with("http://") || app_url.starts_with("https://"),
-        "APP_URL must be the public address of the app, e.g. https://app.notes.prefill.here"
+        "APP_URL must be the public address of the app, e.g. https://notes.prefill.here"
     );
     let smtp_url = std::env::var("SMTP_URL").unwrap_or_default();
     let resend_key = std::env::var("RESEND_API_KEY").unwrap_or_default();

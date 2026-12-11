@@ -1,31 +1,42 @@
-# Site blocks for the shared Caddy on the VPS (/opt/prefill-code/Caddyfile).
+# Site block for the shared Caddy on the VPS (/opt/prefill-code/Caddyfile).
 # notes-web, notes-app and notes-api are aliases on the prefill-code-prod_default network.
-
-# Landing page, with "Get started" and "Sign in" links to the app. It only needs the health
-# check, so the account endpoints aren't reachable from this host.
+#
+# Everything is on one host, so the address stays short and the session cookie and the
+# API are same-origin:
+#   /                      the landing page for visitors without a session, the app for people signed in
+#   /landing-assets/*      the landing page's files (its images and video are under /demo/*)
+#   /api/*                 the API
+#   /bugs/*                error reports sent from the browser and the API (Bugsink), prefix removed
+#   anything else          the app: /login, /signup, /verify, /terms, its /assets/*
 notes.prefill.here {
 	encode zstd gzip
-	@public path /api/health
-	handle @public {
+
+	handle /api/* {
 		reverse_proxy notes-api:8080
 	}
-	handle /api/* {
-		respond 404
+
+	# Bugsink's ingest endpoints (/api/<project>/envelope/). Its own screens live on their own host.
+	handle_path /bugs/* {
+		reverse_proxy bugsink:8000
 	}
-	handle {
+
+	@landing_files path /landing-assets/* /demo/*
+	handle @landing_files {
 		reverse_proxy notes-web:80
 	}
-}
 
-# The Notes app: sign up, log in, and (soon) the notebooks. Same origin as its
-# API, so the SameSite=Strict session cookie works without CORS.
-# DNS: an A/AAAA record for app.notes.prefill.here pointing at the VPS.
-app.notes.prefill.here {
-	encode zstd gzip
-	handle /api/* {
-		reverse_proxy notes-api:8080
+	# Visitors without a session cookie see the landing page at "/"; signed-in people see the app.
+	@visitor {
+		path /
+		not header_regexp Cookie (^|;\s*)session=
 	}
+	handle @visitor {
+		header Vary Cookie
+		reverse_proxy notes-web:80
+	}
+
 	handle {
+		header /  Vary Cookie
 		reverse_proxy notes-app:80
 	}
 }

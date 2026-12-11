@@ -73,8 +73,8 @@ function Frame({ children, bar = true }: { children: ReactNode; bar?: boolean })
   );
 }
 
-/** Where the app lives. Accounts are made and used there, not on this page. */
-const APP_URL = (import.meta.env.VITE_APP_URL as string | undefined) || (import.meta.env.DEV ? "http://localhost:5181" : "https://app.notes.prefill.here");
+/** The app is on the same host as this page (/login, /signup, ...); in development it is a separate server. */
+const APP_URL = (import.meta.env.VITE_APP_URL as string | undefined) ?? (import.meta.env.DEV ? "http://localhost:5181" : "");
 const SIGNUP_URL = `${APP_URL}/signup`;
 const LOGIN_URL = `${APP_URL}/login`;
 

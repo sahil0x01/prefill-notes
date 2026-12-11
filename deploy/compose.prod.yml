@@ -2,7 +2,7 @@
 #
 # Runs the landing page, the Notes app and the Notes API. All three join the code stack's
 # network (prefill-code-prod_default), where:
-#   - the shared Caddy routes notes.prefill.here and app.notes.prefill.here to them
+#   - the shared Caddy routes notes.prefill.here to them
 #     (deploy/shared-caddy.Caddyfile)
 #   - the shared Postgres is `postgres`; accounts and the waitlist live in schema prefill_notes
 #
