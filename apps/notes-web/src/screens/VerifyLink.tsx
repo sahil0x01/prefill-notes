@@ -8,7 +8,7 @@ type Status = "checking" | "done" | { error: string };
  * The page the emailed link opens (`/verify#token=…`). Works without a session, so the
  * link can be opened on a different device than the one that signed up.
  */
-export function VerifyLink() {
+export function VerifyLink({ kind = "verify" }: { kind?: "verify" | "email-change" }) {
   const [status, setStatus] = useState<Status>("checking");
   // A token works once, so never spend one twice (React runs effects twice in dev).
   const tried = useRef(new Set<string>());
@@ -23,9 +23,9 @@ export function VerifyLink() {
       if (tried.current.has(token)) return;
       tried.current.add(token);
       // Take the token out of the address bar and history right away.
-      history.replaceState(null, "", "/verify");
+      history.replaceState(null, "", kind === "verify" ? "/verify" : "/confirm-email");
       setStatus("checking");
-      api.verifyEmail(token).then(
+      (kind === "verify" ? api.verifyEmail(token) : api.confirmEmailChange(token)).then(
         () => setStatus("done"),
         (err) => setStatus({ error: errorMessage(err) }),
       );
@@ -48,7 +48,7 @@ export function VerifyLink() {
   }
   if (status === "done") {
     return (
-      <AuthPage title="Email verified" subtitle="You're all set. Your account is ready.">
+      <AuthPage title={kind === "verify" ? "Email verified" : "Email address changed"} subtitle={kind === "verify" ? "You're all set. Your account is ready." : "Use your new address the next time you log in."}>
         <Button type="button" onClick={() => location.assign("/")}>
           Continue
         </Button>
@@ -56,7 +56,7 @@ export function VerifyLink() {
     );
   }
   return (
-    <AuthPage title="That link didn't work" subtitle="Log in and we'll send you a new one.">
+    <AuthPage title="That link didn't work" subtitle={kind === "verify" ? "Log in and we'll send you a new one." : "Ask for a new link from Account, Email address."}>
       <div className="flex flex-col gap-4">
         <FormError>{status.error}</FormError>
         <Button type="button" onClick={() => location.assign("/")}>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type Me } from "./api";
+import { api, SESSION_ENDED, type Me } from "./api";
 import { vault } from "./crypto/client";
 import { Legal } from "./screens/legal-routes";
 import { Login } from "./screens/Login";
@@ -28,6 +28,7 @@ export function App() {
   // The emailed link works without a session, so it is handled before any account state.
   if (location.pathname === "/terms") return <Legal which="terms" />;
   if (location.pathname === "/privacy") return <Legal which="privacy" />;
+  if (location.pathname === "/confirm-email") return <VerifyLink kind="email-change" />;
   return location.pathname === "/verify" ? <VerifyLink /> : <Main />;
 }
 
@@ -42,6 +43,20 @@ function Main() {
     const onPop = () => setPage(pageFromPath());
     addEventListener("popstate", onPop);
     return () => removeEventListener("popstate", onPop);
+  }, []);
+
+  // Signed out from another device: keys out of memory, back to the login screen.
+  useEffect(() => {
+    const ended = () => {
+      void vault.lock();
+      localStorage.removeItem("prefill-notes-layout");
+      history.replaceState(null, "", "/login");
+      setPage("login");
+      setView("home");
+      setState((s) => (s.kind === "anon" ? s : { kind: "anon" }));
+    };
+    addEventListener(SESSION_ENDED, ended);
+    return () => removeEventListener(SESSION_ENDED, ended);
   }, []);
 
   const load = useCallback(() => {
@@ -113,7 +128,7 @@ function Main() {
     case "ready": {
       const { me } = state;
       if (me.user.email_verified && view === "security") {
-        return <Security me={me} onBack={() => setView("home")} onChanged={(latest) => setState({ kind: "ready", me: latest })} />;
+        return <Security me={me} onBack={() => setView("home")} onChanged={(latest) => setState({ kind: "ready", me: latest })} onSignedOut={logout} />;
       }
       return me.user.email_verified ? (
         <Shell

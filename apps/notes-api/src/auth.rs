@@ -230,13 +230,14 @@ pub(crate) fn cookie_token(headers: &HeaderMap) -> Option<&str> {
         .filter(|t| !t.is_empty() && t.len() <= 128)
 }
 
-pub(crate) async fn start_session(db: &PgPool, user_id: Uuid) -> Result<String, sqlx::Error> {
+pub(crate) async fn start_session(db: &PgPool, user_id: Uuid, device: &str) -> Result<String, sqlx::Error> {
     let token = b64_encode(&random_bytes::<32>());
     sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(db).await?;
-    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at, device) VALUES ($1, $2, $3, $4)")
         .bind(token_hash(&token))
         .bind(user_id)
         .bind(Utc::now() + Duration::days(SESSION_DAYS))
+        .bind(device)
         .execute(db)
         .await?;
     Ok(token)
@@ -245,6 +246,11 @@ pub(crate) async fn start_session(db: &PgPool, user_id: Uuid) -> Result<String, 
 pub(crate) async fn session_user(state: &AppState, headers: &HeaderMap) -> Result<UserRow, ApiError> {
     let unauthorized = ApiError(StatusCode::UNAUTHORIZED, "unauthorized");
     let Some(token) = cookie_token(headers) else { return Err(unauthorized) };
+    // Note when a device was last used, at most every few minutes so reads stay reads.
+    let _ = sqlx::query("UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1 AND last_seen_at < now() - interval '5 minutes'")
+        .bind(token_hash(token))
+        .execute(&state.db)
+        .await;
     sqlx::query_as::<_, UserRow>(select_user!(
         "u.id = (SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now())"
     ))
@@ -361,7 +367,7 @@ pub async fn signup(
         }
     }
 
-    let token = start_session(&state.db, id).await.map_err(|e| {
+    let token = start_session(&state.db, id, &crate::util::device_label(&headers)).await.map_err(|e| {
         tracing::error!(error = %e, "session insert failed");
         ApiError::SERVER
     })?;
@@ -420,7 +426,7 @@ pub async fn login(
     let matches = ct_eq(&actual, &expected);
     let Some(user) = user.filter(|_| matches) else { return Err(invalid) };
 
-    let token = start_session(&state.db, user.id).await.map_err(|e| {
+    let token = start_session(&state.db, user.id, &crate::util::device_label(&headers)).await.map_err(|e| {
         tracing::error!(error = %e, "session insert failed");
         ApiError::SERVER
     })?;

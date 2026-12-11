@@ -87,6 +87,17 @@ pub fn verification_email(link: &str) -> (&'static str, String) {
 }
 
 /// A heads-up that something security-relevant happened to the account.
+pub fn email_change_email(link: &str) -> (&'static str, String) {
+    (
+        "Confirm your new email for prefill Notes",
+        format!(
+            "Open this link to make this the email address for your prefill Notes account:\n\n{link}\n\n\
+             It works once and expires in 24 hours. Until you open it, your account keeps its \
+             current address. If you didn't ask for this, you can ignore this email.\n"
+        ),
+    )
+}
+
 pub fn security_notice_email(what: &str) -> (&'static str, String) {
     (
         "Security notice for your prefill Notes account",

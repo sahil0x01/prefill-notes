@@ -7,6 +7,9 @@ export type Me = {
   keys: { wrapped_account_key: string; public_key: string; wrapped_private_key: string };
 };
 
+/** Fired when the server says the session is no longer valid. */
+export const SESSION_ENDED = "prefill:session-ended";
+
 /** An error code from the API, e.g. `invalid_credentials`, `email_taken`, `rate_limited`. */
 export class ApiError extends Error {
   constructor(
@@ -30,7 +33,11 @@ async function call<T>(path: string, body?: unknown, method?: "PUT" | "DELETE"):
     throw new ApiError("network", 0);
   }
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new ApiError(data.error ?? "server_error", res.status);
+  if (!res.ok) {
+    // Signed out from another device, or the session ran out: let the app go back to the login screen.
+    if (res.status === 401 && data.error === "unauthorized" && path !== "/api/me") dispatchEvent(new Event(SESSION_ENDED));
+    throw new ApiError(data.error ?? "server_error", res.status);
+  }
   return data;
 }
 
@@ -44,6 +51,8 @@ export type Billing = {
   plans: PlanInfo[];
   current: { plan_id: string; interval: "month" | "year" | null; status: string | null; renews_at: string | null; cancels: boolean; can_manage: boolean; subscribed: boolean };
 };
+
+export type DeviceSession = { id: string; device: string; created_at: string; last_seen_at: string; current: boolean };
 
 export const api = {
   /** The signed-in account, or null when there is no session. */
@@ -89,6 +98,11 @@ export const api = {
   putRecord: (id: string, baseVersion: number, ciphertext: string) =>
     call<Written>(`/api/records/${id}`, { base_version: baseVersion, ciphertext }, "PUT"),
   deleteRecord: (id: string, baseVersion: number) => call<Written>(`/api/records/${id}?base_version=${baseVersion}`, {}, "DELETE"),
+  sessions: () => call<DeviceSession[]>("/api/account/sessions"),
+  revokeSession: (id: string) => call<{ ok: true }>(`/api/account/sessions/${id}`, {}, "DELETE"),
+  revokeOtherSessions: () => call<{ ok: true }>("/api/account/sessions/revoke-others", {}),
+  changeEmail: (currentAuthKey: string, newEmail: string) => call<{ ok: true }>("/api/account/email", { current_auth_key: currentAuthKey, new_email: newEmail }),
+  confirmEmailChange: (token: string) => call<{ ok: true }>("/api/auth/confirm-email-change", { token }),
   billing: () => call<Billing>("/api/billing"),
   checkout: (plan: string, interval: "month" | "year") => call<{ url: string }>("/api/billing/checkout", { plan, interval }),
   billingPortal: () => call<{ url: string }>("/api/billing/portal", {}),
@@ -108,6 +122,7 @@ const MESSAGES: Record<string, string> = {
   version_conflict: "This changed somewhere else.",
   invalid_recovery: "That email and recovery key don't match.",
   unauthorized: "You need to log in first.",
+  same_email: "That is already your email address.",
   billing_unavailable: "Paid plans aren't open yet.",
   billing_error: "The payment service didn't answer. Try again in a moment.",
   already_subscribed: "You already have a plan. Use Manage billing to change it.",

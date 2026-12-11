@@ -150,7 +150,7 @@ pub async fn finish(
         .map_err(auth::db_error)?;
     tx.commit().await.map_err(auth::db_error)?;
 
-    let token = auth::start_session(&state.db, row.id).await.map_err(auth::db_error)?;
+    let token = auth::start_session(&state.db, row.id, &crate::util::device_label(&headers)).await.map_err(auth::db_error)?;
     let user = auth::load_user(&state.db, row.id).await?;
     tracing::info!(user = %row.id, "account recovered with the recovery key");
     auth::notify(&state, &row.email, "The password for your prefill Notes account was reset with its recovery key");
