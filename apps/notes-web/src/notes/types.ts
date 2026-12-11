@@ -25,7 +25,8 @@ export type Page = {
 export type Picture = { type: "image"; data: string; created: number };
 
 /** Any file the person added: a PDF, a video, a picture for a text page. Its bytes are base64 here. */
-export type FileRec = { type: "file"; name: string; mime: string; size: number; data: string; created: number };
+/** `data` is the base64 bytes, or empty when `ext` says they are encrypted in object storage under this record's id. */
+export type FileRec = { type: "file"; name: string; mime: string; size: number; data: string; ext?: boolean; created: number };
 
 export type Content = Notebook | Page | Picture | FileRec;
 

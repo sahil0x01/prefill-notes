@@ -84,7 +84,7 @@ pub struct ListResponse {
 }
 
 /// Writes need a verified account (when verification is on) and are rate limited per user.
-fn check_can_write(state: &AppState, user: &UserRow) -> Result<(), ApiError> {
+pub(crate) fn check_can_write(state: &AppState, user: &UserRow) -> Result<(), ApiError> {
     if state.require_verification && user.email_verified_at.is_none() {
         return Err(ApiError(StatusCode::FORBIDDEN, "email_unverified"));
     }
@@ -102,7 +102,7 @@ struct Existing {
 
 /// Lock the user's row (so two writes can't both squeeze under the limit) and
 /// read what they have stored against what their plan allows.
-async fn lock_usage(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, user_id: Uuid) -> Result<(i64, i64), ApiError> {
+pub(crate) async fn lock_usage(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, user_id: Uuid) -> Result<(i64, i64), ApiError> {
     sqlx::query_as::<_, (i64, i64)>(
         "SELECT u.storage_used_bytes, p.storage_limit_bytes
          FROM users u JOIN plans p ON p.id = u.plan_id

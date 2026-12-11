@@ -2,7 +2,7 @@ import { emptyDoc, parse, serialize } from "./draw";
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { api, ApiError, errorMessage } from "../api";
 import { vault } from "../crypto/client";
-import { MAX_FILE_BYTES, readFile, parsePdf, serializePdf } from "./files";
+import { INLINE_BYTES, MAX_FILE_BYTES, maxFileBytes, parsePdf, readFile, serializePdf, storageInfo, uploadFile } from "./files";
 import { isContent, isFile, isNotebook, isPage, isPicture, type Content, type Entry, type Notebook, type Page } from "./types";
 
 export type Status = "loading" | "ready" | "error";
@@ -23,6 +23,17 @@ const POLL_MS = 15000;
  *   as a "conflicted copy" page, so nothing typed is ever thrown away.
  * - A poll and focus/online events pull changes made on other devices.
  */
+const PENDING_BLOBS = "prefill-notes-blobs-to-free";
+const pendingBlobs = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(PENDING_BLOBS) ?? "[]");
+  } catch {
+    return [];
+  }
+};
+const remember = (id: string) => localStorage.setItem(PENDING_BLOBS, JSON.stringify([...new Set([...pendingBlobs(), id])]));
+const forget = (id: string) => localStorage.setItem(PENDING_BLOBS, JSON.stringify(pendingBlobs().filter((x) => x !== id)));
+
 export function useNotes(onUsage: (bytes: number) => void) {
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [state, setState] = useReducer(
@@ -72,7 +83,11 @@ export function useNotes(onUsage: (bytes: number) => void) {
     let stopped = false;
     const sync = () => pull().catch(() => {});
     pull().then(
-      () => !stopped && setState({ status: "ready" }),
+      () => {
+        if (stopped) return;
+        setState({ status: "ready" });
+        for (const id of pendingBlobs()) void freeBlob(id); // files whose room was not given back last time
+      },
       (e) => !stopped && setState({ status: "error", error: errorMessage(e) }),
     );
     const timer = setInterval(sync, POLL_MS);
@@ -166,8 +181,7 @@ export function useNotes(onUsage: (bytes: number) => void) {
     schedule(id);
   }
 
-  function create(data: Content): string {
-    const id = crypto.randomUUID();
+  function create(data: Content, id: string = crypto.randomUUID()): string {
     entries.current.set(id, { id, version: 0, data });
     dirty.current.set(id, data);
     touch();
@@ -202,13 +216,30 @@ export function useNotes(onUsage: (bytes: number) => void) {
       dirty.current.delete(id);
       entries.current.delete(id);
       touch();
-      if (!entry || entry.version === 0) continue;
+      if (!entry) continue;
+      const external = entry.data.type === "file" && entry.data.ext;
+      if (entry.version === 0) {
+        if (external) void freeBlob(id);
+        continue;
+      }
       try {
         usage.current((await api.deleteRecord(id, entry.version)).storage_used_bytes);
+        if (external) void freeBlob(id);
       } catch (e) {
         setState({ save: { kind: "error", message: errorMessage(e) } });
         await pull().catch(() => {}); // put back whatever the server still has
       }
+    }
+  }
+
+  /** Give a deleted file's room back. If the bucket can't be reached it is remembered and retried. */
+  async function freeBlob(id: string) {
+    try {
+      await api.deleteBlob(id);
+      usage.current((await api.me())?.plan.storage_used_bytes ?? 0);
+      forget(id);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) remember(id);
     }
   }
 
@@ -217,6 +248,20 @@ export function useNotes(onUsage: (bytes: number) => void) {
 
   /** A file's bytes as a record of their own. Null when it is empty or over the size ceiling. */
   async function createFile(f: File): Promise<string | null> {
+    if (f.size === 0 || f.size > (await maxFileBytes())) return null;
+    // Big files go to object storage, encrypted here first; the record only points at them.
+    if (f.size > INLINE_BYTES && (await storageInfo()).enabled) {
+      const id = crypto.randomUUID();
+      try {
+        await uploadFile(id, f);
+      } catch (e) {
+        void api.deleteBlob(id).catch(() => {}); // free the reserved room if the upload half-happened
+        setState({ save: { kind: "error", message: errorMessage(e) } });
+        return null;
+      }
+      usage.current((await api.me())?.plan.storage_used_bytes ?? 0);
+      return create({ type: "file", name: f.name || "file", mime: f.type || "application/octet-stream", size: f.size, data: "", ext: true, created: Date.now() }, id);
+    }
     const rec = await readFile(f);
     return rec ? create({ ...rec, created: Date.now() }) : null;
   }
@@ -252,7 +297,7 @@ export function useNotes(onUsage: (bytes: number) => void) {
     for (const p of pages) {
       if (p.data.kind === "pdf") used.add(parsePdf(p.data.body).file);
       else if (p.data.kind === "canvas") for (const el of parse(p.data.body).els) if (el.t === "file") used.add(el.blob);
-      else for (const m of p.data.body.matchAll(/::file\[([0-9a-fA-F-]{8,64})\]/g)) used.add(m[1]);
+      else for (const m of p.data.body.matchAll(/::file\[([0-9a-fA-F-]{8,64})(?: link)?\]/g)) used.add(m[1]);
     }
     const stale = [...images.values(), ...files.values()].filter((i) => !used.has(i.id) && Date.now() - i.data.created > 24 * 3600_000).map((i) => i.id);
     if (stale.length) void remove(stale);

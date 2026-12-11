@@ -145,6 +145,7 @@ pub async fn delete_account(
     }
     confirm_password(&user, &req.current_auth_key).await?;
     crate::billing::cancel_for_deletion(&state, user.id).await?;
+    crate::blobs::purge_user(&state, user.id).await?;
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(user.id)
         .execute(&state.db)

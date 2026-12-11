@@ -109,6 +109,11 @@ export const api = {
   cancelPlan: () => call<{ ok: true }>("/api/billing/cancel", {}),
   resumePlan: () => call<{ ok: true }>("/api/billing/resume", {}),
   billingPortal: () => call<{ url: string }>("/api/billing/portal", {}),
+  blobsInfo: () => call<{ enabled: boolean; max_bytes: number }>("/api/blobs"),
+  reserveBlob: (id: string, size: number) => call<{ url: string }>("/api/blobs", { id, size }),
+  commitBlob: (id: string) => call<{ ok: true }>(`/api/blobs/${id}/commit`, {}),
+  blobUrl: (id: string) => call<{ url: string }>(`/api/blobs/${id}`),
+  deleteBlob: (id: string) => call<{ ok: true }>(`/api/blobs/${id}`, {}, "DELETE"),
   deleteAccount: (currentAuthKey: string) => call<{ ok: true }>("/api/account/delete", { current_auth_key: currentAuthKey }),
   verifyEmail: (token: string) => call<{ ok: true }>("/api/auth/verify-email", { token }),
   resendVerification: () => call<{ ok: true }>("/api/auth/resend-verification", {}),
@@ -131,6 +136,10 @@ const MESSAGES: Record<string, string> = {
   billing_error: "The payment service didn't answer. Try again in a moment.",
   already_subscribed: "You already have a plan. Use Change plan below.",
   no_subscription: "There's no billing account to manage yet.",
+  storage_unavailable: "File storage isn't set up on this server.",
+  storage_error: "File storage didn't answer. Try again in a moment.",
+  upload_incomplete: "The upload didn't finish. Try again.",
+  invalid_blob: "That file can't be stored.",
   network: "Couldn't reach the server. Check your connection.",
 };
 

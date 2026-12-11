@@ -4,9 +4,11 @@
 mod account;
 mod auth;
 mod billing;
+mod blobs;
 mod mail;
 mod recovery;
 mod records;
+mod s3;
 mod util;
 mod waitlist;
 
@@ -80,6 +82,8 @@ pub struct AppState {
     pub app_url: Arc<str>,
     /// None until Polar is configured.
     pub billing: Option<Arc<billing::Billing>>,
+    /// None until R2 (or another S3-compatible bucket) is configured.
+    pub store: Option<Arc<s3::ObjectStore>>,
 }
 
 /// Schema names are interpolated into `CREATE SCHEMA`, so only allow plain identifiers.
@@ -149,6 +153,9 @@ fn router(state: AppState) -> Router {
                 .delete(records::delete)
                 .layer(axum::extract::DefaultBodyLimit::max(records::MAX_RECORD_BYTES * 4 / 3 + 4096)),
         )
+        .route("/api/blobs", get(blobs::info).post(blobs::reserve))
+        .route("/api/blobs/{id}", get(blobs::download).delete(blobs::remove))
+        .route("/api/blobs/{id}/commit", post(blobs::commit))
         .route("/api/me", get(auth::me))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -257,7 +264,22 @@ async fn main() -> anyhow::Result<()> {
         mail: Arc::new(mail),
         app_url: app_url.into(),
         billing: billing::Billing::from_env()?.map(Arc::new),
+        store: s3::ObjectStore::from_env()?.map(Arc::new),
     };
+    if let Some(store) = state.store.clone() {
+        let db = state.db.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(10 * 60));
+            loop {
+                tick.tick().await;
+                match blobs::reap_pending(&db, &store).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(removed = n, "removed unfinished uploads"),
+                    Err(e) => tracing::error!(error = %e, "unfinished upload cleanup failed"),
+                }
+            }
+        });
+    }
     if require_verification {
         let db = state.db.clone();
         tokio::spawn(async move {

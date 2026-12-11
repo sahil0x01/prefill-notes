@@ -155,6 +155,12 @@ pane, or use the import menu. Select text to highlight it in five colours, draw 
 notes, erase, zoom, jump to a page, and list marks in the side panel. Marks are page fractions
 stored in the reader page's encrypted body, so they sync and export (as markdown) like any page.
 
+Media shows in place: pictures, video and sound play, and PDFs show a page at a time with a Read
+button. Each file can be an embed or just a link, the way `![x](y)` differs from `[x](y)`: the
+Link/Embed button on a file in a text page (saved as `::file[id]` or `::file[id link]`), and "Show as
+a link" or "Show in place" in a canvas card's right-click menu. Files the browser can't show are
+always links.
+
 **Links and backlinks.** Type `[[` in a text page to link to another page (or make one); links show
 the page's current title (saved as `[[id|Title]]`, exported as `[[Title]]`). Each text page lists
 the pages that link to it or embed it under "Linked from". This is worked out in the browser from the
@@ -216,6 +222,16 @@ address forever.
 
 The API refuses to start with verification on and no way to send mail, so a misconfigured
 deploy fails loudly instead of locking everyone out.
+
+**Large files in object storage (Cloudflare R2).** Set `R2_ACCOUNT_ID` (or `R2_ENDPOINT` for any
+S3-compatible server), `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` and files over
+1 MB (up to 100 MB) are encrypted in the browser, in 4 MiB pieces, and uploaded straight to the
+bucket with a short-lived signed URL; Postgres keeps only a small record with the name and type.
+The server hands out URLs and keeps a ledger (`blobs`) so the bytes count against the plan from
+the moment room is reserved; it deletes the object when the file is deleted, when an upload is
+never finished (hourly check), and when the account is deleted. The bucket needs a CORS rule
+allowing GET, PUT and HEAD from the app's origin. With no `R2_*` settings, files stay inside
+records (25 MB cap), so nothing breaks.
 
 **Plans.** Every plan has every feature; plans differ only in storage. They are rows in
 the `plans` table, and `storage_used_bytes` is kept per user to enforce the limit.

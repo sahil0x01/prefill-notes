@@ -52,6 +52,10 @@ const AUTH_CONTEXT = "pfauth01";
 const WRAP_CONTEXT = "pfwrap01";
 const RECOVERY_AUTH_CONTEXT = "pfrecov1";
 
+/** Files are sealed in pieces this big; each piece adds a 24-byte nonce and a 16-byte tag. */
+export const BLOB_CHUNK = 4 * 1024 * 1024;
+const BLOB_OVERHEAD = 40;
+
 const b64 = () => sodium.base64_variants.URLSAFE_NO_PADDING;
 const enc = (bytes: Uint8Array) => sodium.to_base64(bytes, b64());
 const dec = (text: string) => sodium.from_base64(text, b64());
@@ -303,6 +307,47 @@ export class Vault {
     await sodium.ready;
     if (!this.#accountKey) throw new Error("locked");
     return enc(seal(this.#accountKey, `record:${id}`, sodium.from_string(JSON.stringify(value))));
+  }
+
+  /**
+   * Encrypt a file for object storage. Cut into 4 MiB pieces, each sealed with its place in the file
+   * and whether it is the last bound in, so pieces can't be reordered, dropped or cut off at the end.
+   */
+  async sealBlob(id: string, bytes: Uint8Array): Promise<Uint8Array> {
+    await sodium.ready;
+    if (!this.#accountKey) throw new Error("locked");
+    const pieces = Math.max(1, Math.ceil(bytes.length / BLOB_CHUNK));
+    const out = new Uint8Array(bytes.length + pieces * BLOB_OVERHEAD);
+    let at = 0;
+    for (let i = 0; i < pieces; i++) {
+      const sealed = seal(this.#accountKey, `blob:${id}:${i}:${i === pieces - 1 ? 1 : 0}`, bytes.subarray(i * BLOB_CHUNK, (i + 1) * BLOB_CHUNK));
+      out.set(sealed, at);
+      at += sealed.length;
+    }
+    return out;
+  }
+
+  /** The reverse of `sealBlob`. Null if any piece is wrong, missing or out of place. */
+  async openBlob(id: string, bytes: Uint8Array): Promise<Uint8Array | null> {
+    await sodium.ready;
+    if (!this.#accountKey) throw new Error("locked");
+    const stride = BLOB_CHUNK + BLOB_OVERHEAD;
+    const pieces = Math.max(1, Math.ceil(bytes.length / stride));
+    const parts: Uint8Array[] = [];
+    let total = 0;
+    for (let i = 0; i < pieces; i++) {
+      const plain = open(this.#accountKey, `blob:${id}:${i}:${i === pieces - 1 ? 1 : 0}`, bytes.subarray(i * stride, (i + 1) * stride));
+      if (!plain) return null;
+      parts.push(plain);
+      total += plain.length;
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
   }
 
   /** Decrypt many records at once (one trip to the worker). A record that won't open comes back as null. */

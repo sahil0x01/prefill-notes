@@ -208,7 +208,7 @@ export function Shell({
       last = notes.createPage(folder, title, body);
     }
     if (last) open(last);
-    if (skipped) alert(`${skipped} file${skipped === 1 ? " was" : "s were"} skipped. Import takes PDFs up to 25 MB, and .md, .markdown and .txt files up to 5 MB.`);
+    if (skipped) alert(`${skipped} file${skipped === 1 ? " was" : "s were"} skipped. Import takes PDFs up to 100 MB (25 MB where files are kept in records), and .md, .markdown and .txt files up to 5 MB.`);
     if (importInput.current) importInput.current.value = "";
   }
 

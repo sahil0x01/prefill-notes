@@ -1,7 +1,13 @@
+import * as Comlink from "comlink";
+import { api, ApiError } from "../api";
+import { vault } from "../crypto/client";
 import type { FileRec } from "./types";
 
-/** One file is one encrypted record, so there is a ceiling. Bigger files wait for object storage. */
+/** Without object storage a file is one encrypted record, so there is a ceiling. */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** With it, files are encrypted in the browser and kept in the bucket. Smaller ones still ride in a record. */
+export const MAX_EXTERNAL_BYTES = 100 * 1024 * 1024;
+export const INLINE_BYTES = 1024 * 1024;
 
 export type FileKind = "image" | "video" | "audio" | "pdf" | "other";
 
@@ -37,18 +43,56 @@ export function readFile(f: File): Promise<Omit<FileRec, "created"> | null> {
 
 const urls = new Map<string, string>();
 
-/** A blob: address for the bytes, made once per record. The caller never has to revoke it. */
+/** Download and decrypt a file kept in object storage. */
+async function fetchBlob(id: string): Promise<Uint8Array> {
+  const { url } = await api.blobUrl(id);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("download failed");
+  const plain = await vault.openBlob(id, Comlink.transfer(new Uint8Array(await res.arrayBuffer()), []));
+  if (!plain) throw new Error("this file didn't decrypt");
+  return plain;
+}
+
+/** The file's bytes, from the record or from object storage. */
+export async function fileBytes(id: string, rec: FileRec): Promise<Uint8Array> {
+  return rec.ext ? fetchBlob(id) : Uint8Array.from(atob(rec.data), (c) => c.charCodeAt(0));
+}
+
+/** A blob: address for the bytes, made once per file. The caller never has to revoke it. */
 export async function fileUrl(id: string, rec: FileRec): Promise<string> {
   const have = urls.get(id);
   if (have) return have;
-  const bytes = Uint8Array.from(atob(rec.data), (c) => c.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: rec.mime }));
+  const bytes = await fileBytes(id, rec);
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: rec.mime }));
   urls.set(id, url);
   return url;
 }
 
-export async function fileBytes(rec: FileRec): Promise<Uint8Array> {
-  return Uint8Array.from(atob(rec.data), (c) => c.charCodeAt(0));
+let info: Promise<{ enabled: boolean; max_bytes: number }> | null = null;
+/** Whether this server keeps files in object storage. Asked once. */
+export const storageInfo = () => (info ??= api.blobsInfo().catch(() => ({ enabled: false, max_bytes: 0 })));
+
+/** The most one file may be, given where this server keeps files. */
+export async function maxFileBytes(): Promise<number> {
+  return (await storageInfo()).enabled ? MAX_EXTERNAL_BYTES : MAX_FILE_BYTES;
+}
+
+/**
+ * Encrypt a file here, reserve room, and put it in the bucket. The file's bytes never leave
+ * the browser unencrypted. Throws an ApiError (storage_full, network…) for the caller to show.
+ */
+export async function uploadFile(id: string, f: File): Promise<void> {
+  const sealed = await vault.sealBlob(id, new Uint8Array(await f.arrayBuffer()));
+  const { url } = await api.reserveBlob(id, sealed.length);
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "PUT", body: sealed as BlobPart });
+  } catch {
+    throw new ApiError("network", 0);
+  }
+  if (!res.ok) throw new ApiError("upload_incomplete", res.status);
+  await api.commitBlob(id);
+  urls.delete(id);
 }
 
 /** What a PDF page keeps in its body: which file, and the marks on it. */

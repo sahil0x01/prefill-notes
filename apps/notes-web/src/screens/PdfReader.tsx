@@ -58,7 +58,7 @@ export function PdfReader({ page, files, onChange }: { page: Entry<Page>; files:
     void (async () => {
       try {
         // It is only ever displayed: no scripts from the PDF run here.
-        task = pdfjs.getDocument({ data: await fileBytes(rec) });
+        task = pdfjs.getDocument({ data: await fileBytes(doc.file, rec) });
         const loaded = await task.promise;
         if (live) setPdf(loaded);
       } catch {

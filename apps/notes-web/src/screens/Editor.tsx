@@ -8,8 +8,6 @@ import { SlashCommand } from "./slash";
 import { DrawingEmbed, DrawingsCtx, type DrawingsApi } from "./drawing";
 import { Backlinks } from "./Backlinks";
 import { DropFiles, FileEmbed, PageLink, PageLinkPicker } from "./embeds";
-import { formatBytes } from "../format";
-import { MAX_FILE_BYTES } from "../notes/files";
 import type { Entry, Page } from "../notes/types";
 
 function setLink(e: TipTap) {
@@ -44,7 +42,7 @@ export function Editor({ page, onChange, drawings }: { page: Entry<Page>; onChan
       DrawingEmbed,
       FileEmbed,
       PageLink,
-      DropFiles.configure({ add: (f) => drawingsRef.current.addFile(f), tooBig: (n) => alert(`${n === 1 ? "That file is" : "Those files are"} empty or over ${formatBytes(MAX_FILE_BYTES)}.`) }),
+      DropFiles.configure({ add: (f) => drawingsRef.current.addFile(f), tooBig: (n) => alert(`${n === 1 ? "That file" : "Those files"} couldn't be added: empty, too large, or out of storage.`) }),
       PageLinkPicker.configure({
         pages: () => [...drawingsRef.current.pages.values()],
         self: () => page.id,

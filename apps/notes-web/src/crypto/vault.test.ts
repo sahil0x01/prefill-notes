@@ -113,6 +113,20 @@ test("account keys, login, password change, recovery key and recovery", async ()
   const stranger = new Vault();
   await stranger.createAccount("another password 1");
   assert.equal((await stranger.openRecords([{ id: rid, ciphertext: sealed }]))[0], null);
+  // ---- files for object storage: sealed in pieces, tied to the id, nothing dropped or reordered
+  const file = new Uint8Array(9 * 1024 * 1024 + 123).map((_, i) => (i * 31) & 255); // three pieces
+  const blob = await rvault.sealBlob(rid, file);
+  assert.equal(blob.length, file.length + 3 * 40);
+  assert.deepEqual(await rvault.openBlob(rid, blob), file);
+  assert.equal(await rvault.openBlob(other, blob), null);
+  assert.equal(await rvault.openBlob(rid, blob.subarray(0, 2 * (4 * 1024 * 1024 + 40))), null); // cut off at a piece boundary
+  const swapped = new Uint8Array(blob);
+  const stride = 4 * 1024 * 1024 + 40;
+  swapped.set(blob.subarray(stride, 2 * stride), 0);
+  swapped.set(blob.subarray(0, stride), stride);
+  assert.equal(await rvault.openBlob(rid, swapped), null); // pieces reordered
+  assert.deepEqual(await rvault.openBlob(rid, await rvault.sealBlob(rid, new Uint8Array([7]))), new Uint8Array([7]));
+  assert.equal(await stranger.openBlob(rid, blob), null);
   // locking forgets the key
   rvault.lock();
   await assert.rejects(rvault.sealRecord(rid, {}), /locked/);
