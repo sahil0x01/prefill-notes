@@ -84,6 +84,7 @@ const ART = {
   folder: draw(folder),
   "folder-plus": draw((c) => (folder(c), plusAt(c, 8, 9))),
   "chevron-right": draw((c) => (c.line(6, 3, 11, 8), c.line(11, 8, 6, 13))),
+  "chevron-left": draw((c) => (c.line(10, 3, 5, 8), c.line(5, 8, 10, 13))),
   "chevron-down": draw((c) => (c.line(3, 6, 8, 11), c.line(8, 11, 13, 6))),
   plus: draw((c) => plusAt(c, 8, 8, 5)),
   x: draw((c) => (c.line(3, 3, 12, 12), c.line(12, 3, 3, 12))),

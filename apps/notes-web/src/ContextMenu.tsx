@@ -86,7 +86,7 @@ function Menu({ x, y, items, onClose }: Open & { onClose: () => void }) {
   return createPortal(
     <div ref={ref} role="menu" style={{ left: pos.left, top: pos.top, filter: "drop-shadow(3px 3px 0 var(--color-ink))" }} className="enter fixed z-50 min-w-[190px]" onContextMenu={(e) => e.preventDefault()}>
       <div className="notch-sm bg-ink p-[1px]">
-        <div className="notch-sm bg-paper py-1">
+        <div className="notch-sm max-h-[min(70dvh,560px)] overflow-y-auto bg-paper py-1">
           {items.map((item, i) =>
             item === "sep" ? (
               <div key={i} role="separator" className="my-1 h-px bg-hair" />
@@ -99,7 +99,7 @@ function Menu({ x, y, items, onClose }: Open & { onClose: () => void }) {
                   onClose();
                   item.onSelect();
                 }}
-                className="flex h-8 w-full items-center gap-3 px-3 text-left text-[13px] outline-none hover:bg-ink hover:text-paper focus:bg-ink focus:text-paper disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink"
+                className="flex h-8 w-full items-center gap-3 px-3 text-left text-[13px] pointer-coarse:h-11 pointer-coarse:text-[15px] outline-none hover:bg-ink hover:text-paper focus:bg-ink focus:text-paper disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink"
               >
                 {item.icon ? <Icon name={item.icon} /> : <span className="w-4 shrink-0" />}
                 <span className="flex-1 truncate">{item.label}</span>

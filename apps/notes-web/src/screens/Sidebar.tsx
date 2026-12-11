@@ -47,7 +47,7 @@ function InlineInput({ icon, depth, initial = "", label, onSubmit, onCancel }: {
   };
   return (
     <li role="none">
-      <div style={pad(depth)} className="flex h-7 items-center gap-2 pr-2">
+      <div style={pad(depth)} className="flex h-7 pointer-coarse:h-10 items-center gap-2 pr-2">
         <Icon name={icon} />
         <input
           autoFocus
@@ -101,6 +101,29 @@ export function Sidebar({
   const [drag, setDrag] = useState<Drag | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const cm = useContextMenu();
+  const menuAt = useRef({ x: 0, y: 0 });
+  const showMenu = (e: React.MouseEvent, items: MenuItem[]) => {
+    menuAt.current = { x: e.clientX, y: e.clientY };
+    cm.show(e, items);
+  };
+  /** Folders something can move into, as a menu: the touch-screen stand-in for dragging. */
+  const moveMenu = (what: { kind: "page"; p: Entry<Page> } | { kind: "folder"; f: Folder }) => {
+    const here = what.kind === "page" ? (folders.some((f) => f.id === what.p.data.notebook) ? what.p.data.notebook : null) : (what.f.data.parent && folders.some((x) => x.id === what.f.data.parent) ? what.f.data.parent : null);
+    const ok = (target: string | null) => target !== here && (what.kind === "page" || canMoveFolder(folders, what.f.id, target));
+    const go = (target: string | null) => {
+      if (what.kind === "page") notes.editPage(what.p.id, { notebook: target ?? "" });
+      else notes.moveNotebook(what.f.id, target);
+      if (target) expand(target);
+    };
+    const named = folders
+      .map((f) => ({ f, path: pathOf(folders, f.id).map((x) => x.data.name).join(" / ") }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    cm.at(menuAt.current.x, menuAt.current.y, [
+      { label: "Top level", icon: "file", disabled: !ok(null), onSelect: () => go(null) },
+      "sep",
+      ...named.map(({ f, path }): MenuItem => ({ label: path, icon: "folder", disabled: !ok(f.id), onSelect: () => go(f.id) })),
+    ]);
+  };
 
   const expand = (id: string) => setOpen((o) => (o.has(id) ? o : new Set(o).add(id)));
   const toggle = (id: string) =>
@@ -225,6 +248,7 @@ export function Sidebar({
     "sep",
     { label: "Rename", icon: "edit", hint: "F2", onSelect: () => setRenaming(p.id) },
     { label: "Duplicate", icon: "copy", onSelect: () => { const id = notes.duplicatePage(p.id); if (id) onOpen(id); } },
+    { label: "Move to…", icon: "folder", disabled: folders.length === 0, onSelect: () => moveMenu({ kind: "page", p }) },
     { label: isCanvas(p.data) ? "Export as SVG" : "Export as markdown", icon: "download", onSelect: () => onExportPage(p) },
     "sep",
     { label: "Delete", icon: "trash", hint: "Del", onSelect: () => void removePage(p) },
@@ -236,6 +260,7 @@ export function Sidebar({
     { label: "New folder", icon: "folder-plus", onSelect: () => startCreate(f.id, "folder") },
     "sep",
     { label: "Rename", icon: "edit", hint: "F2", onSelect: () => setRenaming(f.id) },
+    { label: "Move to…", icon: "folder", onSelect: () => moveMenu({ kind: "folder", f }) },
     "sep",
     { label: "Delete", icon: "trash", hint: "Del", onSelect: () => void removeFolder(f) },
   ];
@@ -312,10 +337,10 @@ export function Sidebar({
           onDrop={(e) => drop(e, container)}
           aria-current={active ? "page" : undefined}
           onClick={() => onOpen(p.id)}
-          onContextMenu={(e) => cm.show(e, pageMenu(p))}
-          onKeyDown={rowKeys(() => setRenaming(p.id), () => void removePage(p), (x, y) => cm.at(x, y, pageMenu(p)))}
+          onContextMenu={(e) => showMenu(e, pageMenu(p))}
+          onKeyDown={rowKeys(() => setRenaming(p.id), () => void removePage(p), (x, y) => ((menuAt.current = { x, y }), cm.at(x, y, pageMenu(p))))}
           style={pad(depth)}
-          className={`flex h-7 w-full cursor-grab items-center gap-2 pr-2 text-left text-[13.5px] active:cursor-grabbing ${drag?.id === p.id ? "opacity-40" : ""} ${active ? "bg-ink text-paper" : "hover:bg-hair/50"}`}
+          className={`flex h-7 pointer-coarse:h-10 pointer-coarse:text-[15px] w-full cursor-grab items-center gap-2 pr-2 text-left text-[13.5px] active:cursor-grabbing ${drag?.id === p.id ? "opacity-40" : ""} ${active ? "bg-ink text-paper" : "hover:bg-hair/50"}`}
         >
           <Icon name={isCanvas(p.data) ? "canvas" : "file"} />
           <span className="truncate">{p.data.title || <span className={active ? "opacity-60" : "text-muted"}>Untitled</span>}</span>
@@ -357,16 +382,16 @@ export function Sidebar({
             onDragStart={(e) => dragStart(e, "folder", f.id, f.data.name)}
             onDragEnd={dragEnd}
             onClick={() => toggle(f.id)}
-            onContextMenu={(e) => cm.show(e, folderMenu(f))}
-            onKeyDown={rowKeys(() => setRenaming(f.id), () => void removeFolder(f), (x, y) => cm.at(x, y, folderMenu(f)), { id: f.id, open: isOpen })}
+            onContextMenu={(e) => showMenu(e, folderMenu(f))}
+            onKeyDown={rowKeys(() => setRenaming(f.id), () => void removeFolder(f), (x, y) => ((menuAt.current = { x, y }), cm.at(x, y, folderMenu(f))), { id: f.id, open: isOpen })}
             style={pad(depth)}
-            className="flex h-7 min-w-0 flex-1 cursor-grab items-center gap-1.5 pr-1 text-left text-[13.5px] active:cursor-grabbing"
+            className="flex h-7 pointer-coarse:h-10 min-w-0 flex-1 cursor-grab items-center gap-1.5 pr-1 text-left text-[13.5px] pointer-coarse:text-[15px] active:cursor-grabbing"
           >
             <Icon name={isOpen ? "chevron-down" : "chevron-right"} className="text-muted" />
             <Icon name="folder" />
             <span className="truncate font-medium">{f.data.name}</span>
           </button>
-          <span className="flex opacity-0 transition-opacity duration-100 group-focus-within:opacity-100 group-hover:opacity-100">
+          <span className="flex opacity-0 transition-opacity duration-100 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
             <IconBtn icon="file-plus" label={`New page in ${f.data.name}`} onClick={() => startCreate(f.id, "page")} />
             <IconBtn icon="folder-plus" label={`New folder in ${f.data.name}`} onClick={() => startCreate(f.id, "folder")} />
           </span>
@@ -397,20 +422,20 @@ export function Sidebar({
   const empty = folders.length === 0 && pages.length === 0 && !creating;
 
   return (
-    <aside className="flex max-h-[45dvh] min-h-0 flex-1 flex-col border-b border-hair bg-side md:max-h-none md:border-b-0">
+    <aside className="flex min-h-0 flex-1 flex-col bg-side">
       <div className="@container flex h-10 shrink-0 items-center justify-between gap-2 border-b border-hair pr-2 pl-4">
         <Logo tagClass="hidden @[300px]:inline" />
         <span className="flex shrink-0">
           <IconBtn icon="file-plus" label="New page" onClick={() => startCreate(null, "page")} />
           <IconBtn icon="canvas" label="New drawing" onClick={() => startCreate(null, "canvas")} />
           <IconBtn icon="folder-plus" label="New folder" onClick={() => startCreate(null, "folder")} />
-          <IconBtn icon="sidebar" label="Hide the sidebar (Alt B)" onClick={onCollapse} />
+          <span className="contents max-md:hidden"><IconBtn icon="sidebar" label="Hide the sidebar (Alt B)" onClick={onCollapse} /></span>
         </span>
       </div>
 
         <nav
           aria-label="Pages and folders"
-          onContextMenu={(e) => cm.show(e, rootMenu)}
+          onContextMenu={(e) => showMenu(e, rootMenu)}
           onDragOver={(e) => dragOver(e, null)}
           onDrop={(e) => drop(e, null)}
           className={`min-h-0 flex-1 overflow-y-auto px-1 pb-2 ${over === ROOT ? "bg-hair/40 outline-2 -outline-offset-2 outline-ink outline-dashed" : ""}`}

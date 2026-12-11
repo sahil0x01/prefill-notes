@@ -16,6 +16,7 @@ import { activePage, focusedLeaf, initialWorkspace, parseWorkspace, reduce } fro
 import { THEMES, setTheme, useTheme } from "../theme";
 import { formatBytes } from "../format";
 import { Dither, Loading } from "../ui";
+import { usePhone } from "../device";
 import { Palette, type Command } from "./Palette";
 import { Sidebar } from "./Sidebar";
 import { Workspace } from "./Workspace";
@@ -126,6 +127,24 @@ export function Shell({
   }, [sidebar]);
   const theme = useTheme();
   const cm = useContextMenu();
+  // Phones show one thing at a time: the page list, or the open page. The system back gesture
+  // goes from a page to the list, so the page view is a history entry of its own.
+  const phone = usePhone();
+  const [phoneView, setPhoneView] = useState<"list" | "page">("list");
+  const showPage = () => {
+    if (!phone || phoneView === "page") return;
+    history.pushState({ prefillView: "page" }, "");
+    setPhoneView("page");
+  };
+  const showList = () => {
+    if (history.state?.prefillView === "page") history.back();
+    else setPhoneView("list");
+  };
+  useEffect(() => {
+    const onPop = () => setPhoneView("list");
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
+  }, []);
   const { plan } = me;
 
   const pagesById = useMemo(() => new Map(notes.pages.map((p) => [p.id, p])), [notes.pages]);
@@ -140,8 +159,11 @@ export function Shell({
   const activeId = activePage(ws);
   const page = (activeId && pagesById.get(activeId)) || null;
 
-  const open = (id: string) => dispatch({ type: "open", page: id });
-  const openSide = (id: string) => dispatch({ type: "openSide", page: id, id: crypto.randomUUID() });
+  const open = (id: string) => {
+    dispatch({ type: "open", page: id });
+    showPage();
+  };
+  const openSide = (id: string) => (phone ? open(id) : dispatch({ type: "openSide", page: id, id: crypto.randomUUID() }));
   const newPage = () => open(notes.createPage(""));
   const newCanvas = () => open(notes.createCanvas("", "Untitled drawing"));
   const toggleSidebar = () => setSidebar((x) => ({ ...x, open: !x.open }));
@@ -172,7 +194,7 @@ export function Shell({
   }
 
   /** Open a stored PDF in the reader, making its page the first time. */
-  const openPdf = (file: string) => dispatch({ type: "open", page: notes.pdfPageFor(file, notes.files.get(file)?.data.name ?? "PDF") });
+  const openPdf = (file: string) => open(notes.pdfPageFor(file, notes.files.get(file)?.data.name ?? "PDF"));
 
   /** Everything as one markdown file, in tree order. Built in the browser; nothing is uploaded. */
   function exportAll() {
@@ -322,6 +344,31 @@ export function Shell({
     { id: "logout", label: "Log out", icon: "logout" as IconName, run: logout },
   ];
 
+  // on a phone, opening a page any other way (a link, reopen, the palette) shows it too;
+  // the page restored at start-up does not: a phone starts on the list
+  const lastActive = useRef(activeId);
+  useEffect(() => {
+    if (activeId && activeId !== lastActive.current) showPage();
+    lastActive.current = activeId;
+  }, [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // on a phone, a page that closes (or is deleted elsewhere) leaves the list in view
+  useEffect(() => {
+    if (phone && phoneView === "page" && !activeId) showList();
+  }, [phone, phoneView, activeId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the installed app's shortcuts: /?new=page and /?new=drawing
+  const shortcutDone = useRef(false);
+  useEffect(() => {
+    if (shortcutDone.current || notes.status !== "ready") return;
+    shortcutDone.current = true;
+    const want = new URLSearchParams(location.search).get("new");
+    if (!want) return;
+    history.replaceState(history.state, "", location.pathname);
+    if (want === "page") newPage();
+    else if (want === "drawing") newCanvas();
+  }, [notes.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (notes.status === "loading") return <Loading label="Decrypting your notes" />;
   if (notes.status === "error") {
     return (
@@ -341,15 +388,15 @@ export function Shell({
   const saveText = notes.save.kind === "error" ? notes.save.message : SAVE_LABEL[notes.save.kind];
 
   return (
-    <div className="enter-fade flex h-dvh flex-col">
+    <div className="enter-fade flex h-dvh flex-col pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
       <div
         ref={body}
         style={{ "--sb": `${sidebar.width}px` } as CSSProperties}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row"
       >
-        <div className={`sidebar-shell relative flex flex-col md:shrink-0 ${sidebar.open ? "md:w-[var(--sb)]" : "max-md:hidden md:w-0"}`}>
+        <div className={`sidebar-shell relative flex min-h-0 flex-col max-md:flex-1 md:shrink-0 ${sidebar.open ? "md:w-[var(--sb)]" : "md:w-0"} ${phoneView === "page" ? "max-md:hidden" : ""}`}>
           <div className="flex min-h-0 flex-1 flex-col md:overflow-hidden">
-            <div data-open={sidebar.open} className="sidebar-slide flex min-h-0 flex-1 flex-col md:w-[var(--sb)] md:shrink-0">
+            <div data-open={sidebar.open || phone} className="sidebar-slide flex min-h-0 flex-1 flex-col md:w-[var(--sb)] md:shrink-0">
               <Sidebar onSettings={openSettings} onDropFiles={(f, folder) => void importFiles(f, folder ?? "")} notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} reveal={reveal} onCollapse={toggleSidebar} newFolder={paletteNew} />
             </div>
           </div>
@@ -369,9 +416,9 @@ export function Shell({
             />
           </div>
         </div>
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <main className={`flex min-h-0 min-w-0 flex-1 flex-col ${phoneView === "list" ? "max-md:hidden" : ""}`}>
           <Workspace
-            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onNewCanvas: newCanvas, files: notes.files, saveFile: notes.createFile, onOpenPdf: openPdf, onImportFiles: (f) => void importFiles(f), createPage: (title) => notes.createPage("", title), createDrawing: () => notes.createCanvas("", "Untitled drawing"), images: notes.images, saveImage: notes.createImage, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar }}
+            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onNewCanvas: newCanvas, files: notes.files, saveFile: notes.createFile, onOpenPdf: openPdf, onImportFiles: (f) => void importFiles(f), createPage: (title) => notes.createPage("", title), createDrawing: () => notes.createCanvas("", "Untitled drawing"), images: notes.images, saveImage: notes.createImage, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar, phone, onBack: showList }}
           />
         </main>
       </div>
@@ -379,7 +426,7 @@ export function Shell({
       <input ref={importInput} type="file" multiple accept=".pdf,application/pdf,.md,.markdown,.txt,text/markdown,text/plain" hidden aria-label="Import files" onChange={(e) => void importFiles(e.target.files)} />
       {palette && <Palette pages={notes.pages} folders={notes.notebooks} commands={commands} onOpen={open} onClose={() => setPalette(false)} />}
 
-      <footer className="flex h-8 shrink-0 items-stretch overflow-hidden border-t border-hair bg-side font-mono text-[12px] whitespace-nowrap [&>*]:shrink-0 [&>.crumb]:shrink">
+      <footer className="flex h-[calc(2rem+env(safe-area-inset-bottom))] shrink-0 pb-[env(safe-area-inset-bottom)] items-stretch overflow-hidden border-t border-hair bg-side font-mono text-[12px] whitespace-nowrap [&>*]:shrink-0 [&>.crumb]:shrink">
         <span role="status" aria-live="polite" title={saveText} className="flex w-10 items-center justify-center bg-ink text-paper">
           {saving ? <Dither className="size-4 [--px:2px]" /> : <Icon name={notes.save.kind === "saved" ? "check" : "alert"} />}
           <span className="sr-only">{saveText}</span>
@@ -389,14 +436,14 @@ export function Shell({
 
         {page ? (
           <>
-            <span className="crumb flex min-w-0 max-w-[48ch] items-center gap-1.5 px-2.5 text-muted" title={[...where, page.data.title || "Untitled"].join(" / ")}>
+            <span className="crumb flex min-w-0 max-w-[48ch] items-center max-sm:hidden gap-1.5 px-2.5 text-muted" title={[...where, page.data.title || "Untitled"].join(" / ")}>
               <Icon name="file" />
               <span className="truncate">
                 {where.map((n) => `${n} / `).join("")}
                 <span className="text-ink">{page.data.title || "Untitled"}</span>
               </span>
             </span>
-            <Readout icon={isCanvas(page.data) ? "canvas" : "lines"} label={isCanvas(page.data) ? "Words in the drawing" : isPdfPage(page.data) ? "Words highlighted" : "Words"}>
+            <Readout className="max-sm:hidden" icon={isCanvas(page.data) ? "canvas" : "lines"} label={isCanvas(page.data) ? "Words in the drawing" : isPdfPage(page.data) ? "Words highlighted" : "Words"}>
               {wordsIn(page.data).toLocaleString()}
             </Readout>
             <Cell icon="download" label={isCanvas(page.data) ? "Export this drawing as SVG" : isPdfPage(page.data) ? "Export highlights as markdown" : "Export this page as markdown"} onClick={() => exportPage(page)} />
@@ -416,7 +463,7 @@ export function Shell({
         <span className="!shrink min-w-0 flex-1" />
 
         {!me.user.recovery_key_set && <Cell icon="key" strong label="You have no recovery key. If you forget your password your notes are lost. Make one." onClick={() => onOpenSecurity("recovery")} />}
-        <Cell icon="archive" label="Export everything as one markdown file" onClick={exportAll} />
+        <span className="contents max-sm:hidden"><Cell icon="archive" label="Export everything as one markdown file" onClick={exportAll} /></span>
         <button
           type="button"
           onClick={() => onOpenSecurity("plan")}
@@ -424,7 +471,7 @@ export function Shell({
           title={`${plan.name} plan: ${formatBytes(plan.storage_used_bytes)} of ${formatBytes(plan.storage_limit_bytes)}. Open plan and storage.`}
         >
           <Icon name="disk" />
-          <span className="w-16">
+          <span className="w-16 max-sm:w-10">
             <StorageBar used={plan.storage_used_bytes} limit={plan.storage_limit_bytes} segments={10} />
           </span>
           <span className="hidden text-ink sm:inline">{formatBytes(plan.storage_used_bytes)}</span>

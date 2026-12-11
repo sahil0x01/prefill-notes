@@ -7,9 +7,12 @@ import { App } from "./App";
 import { applyTheme } from "./theme";
 import { Crashed } from "./Crashed";
 import { report, startReporting } from "./report";
+import { installLongPress, registerServiceWorker } from "./device";
 
 applyTheme();
 startReporting();
+installLongPress();
+registerServiceWorker();
 
 // React reports render errors here, not to window.onerror.
 createRoot(document.getElementById("root")!, {

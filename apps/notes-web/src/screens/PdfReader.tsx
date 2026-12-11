@@ -332,6 +332,26 @@ function PdfPage({ pdf, n, fit, zoom, tool, color, ink, marks, scroller }: { pdf
     } else setBar(s);
   }
 
+  // A touch selection ends without a mouseup: after a finger selects (and the handles stop
+  // moving), offer the colours the same way. Highlight mode asks too, since handles can be nudged.
+  const touched = useRef(false);
+  useEffect(() => {
+    let t = 0;
+    const changed = () => {
+      if (!touched.current) return;
+      clearTimeout(t);
+      t = window.setTimeout(() => {
+        const s = selection();
+        if (s) setBar(s);
+      }, 450);
+    };
+    document.addEventListener("selectionchange", changed);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener("selectionchange", changed);
+    };
+  }, [tool]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function commitBar(c: string) {
     if (!bar) return;
     marks.add({ id: id(), t: "hl", page: n - 1, color: c, rects: bar.rects, text: bar.text });
@@ -369,7 +389,7 @@ function PdfPage({ pdf, n, fit, zoom, tool, color, ink, marks, scroller }: { pdf
       <svg className="pointer-events-none absolute inset-0" viewBox="0 0 1 1" preserveAspectRatio="none" style={{ width: w, height: h, mixBlendMode: "multiply" }} aria-hidden>
         {mine.filter((m) => m.t === "hl").map((m) => m.t === "hl" && m.rects.map((r, i) => <rect key={m.id + i} x={r[0]} y={r[1]} width={r[2]} height={r[3]} fill={m.color} opacity={0.55} />))}
       </svg>
-      <div ref={text} className="textLayer absolute inset-0" style={{ width: w, height: h, pointerEvents: drawing ? "none" : "auto" }} onMouseUp={onTextUp} onMouseDown={() => setBar(null)} />
+      <div ref={text} className="textLayer absolute inset-0" style={{ width: w, height: h, pointerEvents: drawing ? "none" : "auto" }} onMouseUp={() => !touched.current && onTextUp()} onMouseDown={() => setBar(null)} onPointerDown={(e) => (touched.current = e.pointerType !== "mouse")} />
       <svg
         className="absolute inset-0"
         viewBox="0 0 1 1"

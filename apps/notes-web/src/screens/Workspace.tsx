@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { Sash } from "../Sash";
-import { leaves, type Node, type Split } from "../notes/workspace";
+import { focusedLeaf, leaves, type Node, type Split } from "../notes/workspace";
 import { Group, type GroupCtx } from "./Group";
 
 const MIN_W = 220; // px a pane may not shrink below
@@ -92,8 +92,8 @@ function PaneSlot({ children }: { children: React.ReactNode }) {
 
 export function Workspace({ ctx }: { ctx: GroupCtx }) {
   return (
-    <div className="flex min-h-[80dvh] min-w-0 flex-1 md:min-h-0">
-      <Pane node={ctx.ws.root} ctx={ctx} />
+    <div className="flex min-h-0 min-w-0 flex-1">
+      {ctx.phone ? <Group leaf={focusedLeaf(ctx.ws)} index={0} ctx={ctx} /> : <Pane node={ctx.ws.root} ctx={ctx} />}
     </div>
   );
 }

@@ -34,6 +34,9 @@ export type GroupCtx = {
   onExport: (page: Entry<Page>) => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  /** Phone layout: one pane, a back button instead of tabs. */
+  phone?: boolean;
+  onBack?: () => void;
 };
 
 type Zone = Edge | "center";
@@ -60,7 +63,7 @@ const ZONE_BOX: Record<Zone, string> = {
 
 function BarButton({ icon, label, onClick, disabled }: { icon: IconName; label: string; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void; disabled?: boolean }) {
   return (
-    <button type="button" aria-label={label} title={label} disabled={disabled} onClick={onClick} className="notch-sm grid size-7 shrink-0 place-items-center text-muted hover:bg-ink hover:text-paper disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted">
+    <button type="button" aria-label={label} title={label} disabled={disabled} onClick={onClick} className="notch-sm grid size-7 shrink-0 place-items-center pointer-coarse:size-10 text-muted hover:bg-ink hover:text-paper disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted">
       <Icon name={icon} />
     </button>
   );
@@ -74,7 +77,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
   const [zone, setZone] = useState<Zone | null>(null);
   const focused = leaf.id === ws.focus;
   const count = leafCount(ws);
-  const canSplit = count < MAX_GROUPS;
+  const canSplit = count < MAX_GROUPS && !ctx.phone;
   const active = leaf.active ? pages.get(leaf.active) : undefined;
   const tabs = leaf.tabs.filter((t) => pages.has(t));
 
@@ -236,7 +239,29 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
       onPointerDownCapture={() => dispatch({ type: "focus", group: leaf.id })}
       className="@container flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <div className="flex h-10 shrink-0 items-center border-b border-hair bg-side">
+      {ctx.phone ? (
+        <div className="flex h-12 shrink-0 items-center gap-1 border-b border-hair bg-side px-1.5">
+          <BarButton icon="chevron-left" label="All pages" onClick={() => ctx.onBack?.()} />
+          <span className="flex min-w-0 flex-1 items-center gap-2 px-1 text-[15px] font-medium">
+            {active && <Icon name={isCanvas(active.data) ? "canvas" : "file"} className="shrink-0 text-muted" />}
+            <span className="truncate">{active ? active.data.title || "Untitled" : ""}</span>
+          </span>
+          <BarButton icon="plus" label="New page" onClick={() => ctx.onNewPage()} />
+          <BarButton
+            icon="more"
+            label="More"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              cm.at(r.right - 200, r.bottom + 2, [
+                { label: "New drawing", icon: "canvas", onSelect: ctx.onNewCanvas },
+                ...(active ? (["sep", { label: isCanvas(active.data) ? "Export as SVG" : isPdfPage(active.data) ? "Export highlights" : "Export as markdown", icon: "download", onSelect: () => ctx.onExport(active) }, { label: "Close this page", icon: "x", onSelect: () => dispatch({ type: "close", group: leaf.id, page: active.id }) }] as MenuItem[]) : []),
+                { label: "Reopen closed page", icon: "undo", disabled: !ws.closed.length, onSelect: () => dispatch({ type: "reopen" }) },
+              ]);
+            }}
+          />
+        </div>
+      ) : (
+      <div className="flex h-10 shrink-0 items-center border-b border-hair bg-side pointer-coarse:h-12">
         {index === 0 && !ctx.sidebarOpen && (
           <span className="pl-2">
             <BarButton icon="sidebar-off" label="Show the sidebar (Alt B)" onClick={ctx.onToggleSidebar} />
@@ -309,7 +334,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
                 {tabDrop === i && <span aria-hidden className="absolute -left-[4px] inset-y-0 z-10 w-[3px] bg-ink" />}
                 {tabDrop === i + 1 && i === tabs.length - 1 && <span aria-hidden className="absolute -right-[4px] inset-y-0 z-10 w-[3px] bg-ink" />}
                 <div
-                  className={`notch-sm flex h-7 items-center ${pinned ? "justify-center" : "gap-2 pr-1 pl-2.5"} ${
+                  className={`notch-sm flex h-7 pointer-coarse:h-9 items-center ${pinned ? "justify-center" : "gap-2 pr-1 pl-2.5"} ${
                     on ? (focused ? "bg-ink text-paper" : "bg-muted text-paper") : "text-muted group-hover:bg-hair/70 group-hover:text-ink"
                   }`}
                 >
@@ -327,7 +352,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
                           dispatch({ type: "close", group: leaf.id, page: id });
                         }}
                         onDoubleClick={(e) => e.stopPropagation()}
-                        className={`grid size-5 shrink-0 place-items-center ${on ? "hover:bg-paper hover:text-ink" : "opacity-0 hover:bg-ink hover:text-paper group-hover:opacity-100"}`}
+                        className={`grid size-5 shrink-0 place-items-center pointer-coarse:size-8 ${on ? "hover:bg-paper hover:text-ink" : "opacity-0 hover:bg-ink hover:text-paper group-hover:opacity-100 pointer-coarse:opacity-100"}`}
                       >
                         <Icon name="x" />
                       </button>
@@ -349,6 +374,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
           <BarButton icon="more" label="More" onClick={moreMenu} />
         </div>
       </div>
+      )}
 
       <div
         className="relative min-h-0 flex-1"

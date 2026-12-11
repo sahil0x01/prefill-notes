@@ -377,3 +377,20 @@ html.resizing-horizontal, html.resizing-horizontal * { cursor: row-resize !impor
 /* A link to another page inside text */
 .page-link { color: inherit; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; cursor: pointer; }
 .page-link:hover { background: var(--color-ink); color: var(--color-paper); text-decoration: none; }
+
+/* ── phones and tablets ─────────────────────────────────────────── */
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  /* the app owns the whole screen: no pull-to-refresh or rubber band behind it */
+  overscroll-behavior: none;
+}
+/* press and hold opens our menu, not the system's link or image callout */
+[role="treeitem"], [role="tab"], [role="menuitem"], [role="application"], button, a {
+  -webkit-touch-callout: none;
+}
+@media (pointer: coarse) {
+  /* iOS zooms the page into any field smaller than 16px */
+  input:not([aria-label$="title"]), textarea, select { font-size: max(16px, 1em); }
+  [role="treeitem"], [role="tab"] { -webkit-user-select: none; user-select: none; }
+}

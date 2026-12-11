@@ -228,6 +228,9 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
   const undo = useRef<Doc[]>([]);
   const redo = useRef<Doc[]>([]);
   const drag = useRef<Drag | null>(null);
+  // touch: every finger on the board, and a two-finger pinch (zoom and pan together)
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ d: number; mx: number; my: number; view: View } | null>(null);
   const emitted = useRef(body);
   const docRef = useRef(doc);
   docRef.current = doc;
@@ -485,7 +488,25 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
   const grab = 7 / view.k;
   const look = (e: { color?: string; weight?: D.Weight }) => ({ ...(defaults.color ? { color: defaults.color } : {}), ...(defaults.weight && defaults.weight !== 2 ? { weight: defaults.weight } : {}), ...e });
 
+  function startPinch() {
+    const [a, b] = [...fingers.current.values()];
+    const r = rectOfView();
+    pinch.current = { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mx: (a.x + b.x) / 2 - r.left, my: (a.y + b.y) / 2 - r.top, view };
+    // a second finger turns whatever the first one started into a pinch
+    drag.current = null;
+    setDraft(null);
+    setErasing(new Set());
+  }
+
   function onPointerDown(e: RPointerEvent<HTMLDivElement>) {
+    if (e.pointerType === "touch") {
+      fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (fingers.current.size >= 2) {
+        root.current?.setPointerCapture(e.pointerId);
+        if (fingers.current.size === 2) startPinch();
+        return;
+      }
+    }
     if (edit) {
       finishEdit();
       return;
@@ -516,6 +537,10 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
         const ids = e.shiftKey ? (sel.includes(id) ? sel.filter((s) => !grp.includes(s)) : [...new Set([...sel, ...grp])]) : sel.includes(id) ? sel : grp;
         setSel(ids);
         if (ids.includes(id)) drag.current = { kind: "move", base: doc, ids, start: p, lead: D.contentBounds(doc, ids, measure)!, moved: false };
+      } else if (e.pointerType === "touch") {
+        // one finger on empty board moves around, the way every touch canvas does
+        setSel([]);
+        drag.current = { kind: "pan", sx: e.clientX, sy: e.clientY, view };
       } else {
         if (!e.shiftKey) setSel([]);
         drag.current = { kind: "marquee", start: p, keep: e.shiftKey ? sel : [] };
@@ -549,6 +574,19 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
   }
 
   function onPointerMove(e: RPointerEvent<HTMLDivElement>) {
+    if (e.pointerType === "touch" && fingers.current.has(e.pointerId)) {
+      fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const pc = pinch.current;
+      if (pc && fingers.current.size >= 2) {
+        const [a, b] = [...fingers.current.values()];
+        const r = rectOfView();
+        const d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+        const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+        const z = D.zoomAt(pc.view, pc.view.k * (d / pc.d), pc.mx, pc.my);
+        setView({ ...z, x: z.x + mx - pc.mx, y: z.y + my - pc.my });
+        return;
+      }
+    }
     const d = drag.current;
     const p = toCanvas(e);
     pointer.current = p;
@@ -633,6 +671,15 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
   }
 
   function onPointerUp(e: RPointerEvent<HTMLDivElement>) {
+    if (e.pointerType === "touch") {
+      fingers.current.delete(e.pointerId);
+      if (pinch.current) {
+        if (fingers.current.size < 2) pinch.current = null;
+        drag.current = null;
+        if (root.current?.hasPointerCapture(e.pointerId)) root.current.releasePointerCapture(e.pointerId);
+        return;
+      }
+    }
     const d = drag.current;
     drag.current = null;
     if (root.current?.hasPointerCapture(e.pointerId)) root.current.releasePointerCapture(e.pointerId);
@@ -1143,7 +1190,7 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
       </div>
 
       {/* tools */}
-      <div data-ui className={`absolute top-3 left-1/2 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto p-1 ${ISLAND}`} style={{ boxShadow: LIFT }} role="toolbar" aria-label="Drawing tools" onPointerDown={(e) => e.stopPropagation()}>
+      <div data-ui className={`absolute top-3 left-1/2 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto overscroll-x-contain p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${ISLAND}`} style={{ boxShadow: LIFT }} role="toolbar" aria-label="Drawing tools" onPointerDown={(e) => e.stopPropagation()}>
         <Btn on={keepTool} label="Keep the tool after drawing (Q)" onClick={() => setKeepTool((k) => !k)}>
           <Icon name="lock" />
         </Btn>
