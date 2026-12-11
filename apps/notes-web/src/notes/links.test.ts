@@ -37,3 +37,7 @@ test("a text page becomes stacked text boxes, and back to words", () => {
 test("a resized drawing embed still counts as a link", () => {
   assert.deepEqual([...linksOf(`::drawing[${A} h=320]`)], [A]);
 });
+
+test("a file shown as a link is still used and still exported as a placeholder", () => {
+  assert.equal(exportLinks(`::file[${B} link]\n`), "(attached file)");
+});

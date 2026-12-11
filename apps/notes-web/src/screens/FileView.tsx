@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { fileKind, fileUrl } from "../notes/files";
 import { formatBytes } from "../format";
+import { Icon } from "../icons";
 import type { FileRec } from "../notes/types";
 
 /** A blob: address for a stored file, once it is ready. */
@@ -17,10 +18,19 @@ export function useFileUrl(id: string, rec: FileRec | undefined): string | null 
   return url;
 }
 
-/** A file shown by what it is: a picture, a video or sound with controls, or a download for the rest. PDFs get a card that opens the reader. */
-export function FileView({ id, rec, onOpenPdf, className = "" }: { id: string; rec: FileRec; onOpenPdf?: (id: string) => void; className?: string }) {
+const PdfPreview = lazy(() => import("./PdfPreview"));
+
+/** What kinds can be shown in place. Everything else is only ever a link. */
+export const canEmbed = (rec: FileRec) => fileKind(rec.mime, rec.name) !== "other";
+
+/**
+ * A file, either embedded (pictures, video, sound and PDFs shown in place, like `![x](y)`)
+ * or as a link (one line with the name, like `[x](y)`). Files that can't be shown are always links.
+ */
+export function FileView({ id, rec, embed = true, onOpenPdf, className = "" }: { id: string; rec: FileRec; embed?: boolean; onOpenPdf?: (id: string) => void; className?: string }) {
   const kind = fileKind(rec.mime, rec.name);
-  const url = useFileUrl(id, kind === "pdf" ? undefined : rec);
+  const show = embed && kind !== "other";
+  const url = useFileUrl(id, show && kind !== "pdf" ? rec : undefined);
   const download = async () => {
     const u = await fileUrl(id, rec);
     const a = document.createElement("a");
@@ -28,24 +38,40 @@ export function FileView({ id, rec, onOpenPdf, className = "" }: { id: string; r
     a.download = rec.name;
     a.click();
   };
-  if (kind === "image") return url ? <img src={url} alt={rec.name} className={`max-h-[560px] max-w-full ${className}`} /> : <Loading name={rec.name} />;
-  if (kind === "video") return url ? <video src={url} controls preload="metadata" className={`max-h-[560px] w-full bg-black ${className}`} /> : <Loading name={rec.name} />;
-  if (kind === "audio") return url ? <audio src={url} controls preload="metadata" className={`w-full ${className}`} /> : <Loading name={rec.name} />;
+  if (show && kind === "image") return url ? <img src={url} alt={rec.name} className={`max-h-[560px] max-w-full ${className}`} /> : <Loading name={rec.name} />;
+  if (show && kind === "video") return url ? <video src={url} controls preload="metadata" className={`max-h-[560px] w-full bg-black ${className}`} /> : <Loading name={rec.name} />;
+  if (show && kind === "audio") return url ? <audio src={url} controls preload="metadata" className={`w-full ${className}`} /> : <Loading name={rec.name} />;
+  if (show && kind === "pdf")
+    return (
+      <div className={`h-[560px] ${className}`}>
+        <Suspense fallback={<Loading name={rec.name} />}>
+          <PdfPreview id={id} rec={rec} onOpen={onOpenPdf} />
+        </Suspense>
+      </div>
+    );
+  return <FileChip id={id} rec={rec} onOpenPdf={onOpenPdf} onDownload={download} className={className} />;
+}
+
+/** A file as one slim line, the same height and shape as a tab: icon, name, size, and what you can do with it. */
+export function FileChip({ id, rec, onOpenPdf, onDownload, trailing, className = "" }: { id: string; rec: FileRec; onOpenPdf?: (id: string) => void; onDownload: () => void; trailing?: React.ReactNode; className?: string }) {
+  const kind = fileKind(rec.mime, rec.name);
+  const act = "px-1.5 text-muted hover:bg-ink hover:text-paper";
   return (
-    <div className={`flex items-center gap-3 p-3 ${className}`}>
-      <span className="grid size-10 shrink-0 place-items-center border border-ink font-mono text-[11px] font-semibold">{kind === "pdf" ? "PDF" : (rec.name.split(".").pop() ?? "").slice(0, 4).toUpperCase() || "FILE"}</span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-[14px] font-medium">{rec.name}</span>
-        <span className="block font-mono text-[12px] text-muted">{formatBytes(rec.size)}</span>
-      </span>
-      {kind === "pdf" && onOpenPdf && (
-        <button type="button" onClick={() => onOpenPdf(id)} className="border border-ink px-2.5 py-1 text-[13px] font-medium hover:bg-ink hover:text-paper">
-          Read
+    <div className={`notch-sm flex h-7 items-center gap-2 bg-hair/50 pr-1 pl-2.5 text-[13px] hover:bg-hair ${className}`}>
+      <Icon name={kind === "pdf" ? "file" : "download"} />
+      <span className="min-w-0 truncate">{rec.name}</span>
+      <span className="shrink-0 font-mono text-[11px] text-muted">{formatBytes(rec.size)}</span>
+      <span className="ml-auto flex shrink-0 items-center">
+        {kind === "pdf" && onOpenPdf && (
+          <button type="button" onClick={() => onOpenPdf(id)} className={act}>
+            Read
+          </button>
+        )}
+        <button type="button" onClick={onDownload} className={act} title="Download">
+          Save
         </button>
-      )}
-      <button type="button" onClick={download} className="border border-hair px-2.5 py-1 text-[13px] hover:border-ink">
-        Download
-      </button>
+        {trailing}
+      </span>
     </div>
   );
 }

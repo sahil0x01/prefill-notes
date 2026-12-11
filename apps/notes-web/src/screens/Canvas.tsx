@@ -1,13 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { useContextMenu } from "../ContextMenu";
 import { Icon, type IconName } from "../icons";
 import * as D from "../notes/draw";
 import type { Arrow, Box, Doc, El, Label, Pt, Rect, Shape, View } from "../notes/draw";
 import { download, fileName } from "../notes/text";
 import type { Entry, FileRec, Page, Picture } from "../notes/types";
-import { fileKind, MAX_FILE_BYTES } from "../notes/files";
+import { fileKind } from "../notes/files";
 import { formatBytes } from "../format";
-import { FileLightbox } from "./FileView";
+import { FileLightbox, useFileUrl } from "./FileView";
+const PdfPreview = lazy(() => import("./PdfPreview"));
 
 type Tool = "select" | "hand" | "rect" | "diamond" | "ellipse" | "arrow" | "line" | "pen" | "text" | "sticky" | "image" | "eraser";
 type Corner = "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w";
@@ -141,6 +142,21 @@ type Props = {
   usedIn: Entry<Page>[];
   onOpenPage: (id: string) => void;
 };
+
+/** The inside of an embedded file card. */
+function CardMedia({ id, rec, kind, onOpenPdf }: { id: string; rec: FileRec; kind: string; onOpenPdf: (id: string) => void }) {
+  const url = useFileUrl(id, kind === "pdf" ? undefined : rec);
+  if (kind === "pdf")
+    return (
+      <Suspense fallback={null}>
+        <PdfPreview id={id} rec={rec} onOpen={onOpenPdf} />
+      </Suspense>
+    );
+  if (!url) return <span className="grid h-full place-items-center font-mono text-[11px] text-muted">Opening…</span>;
+  if (kind === "image") return <img src={url} alt="" draggable={false} className="size-full object-contain" />;
+  if (kind === "video") return <video src={url} controls preload="metadata" className="size-full bg-black object-contain" />;
+  return <audio src={url} controls preload="metadata" className="w-full" />;
+}
 
 /** A small map of everything on the board, with the part in view outlined. Click to go there. */
 function Minimap({ doc, view, size, measure, onJump }: { doc: Doc; view: View; size: { width: number; height: number }; measure: D.Measure; onJump: (p: Pt) => void }) {
@@ -415,7 +431,10 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
       }
       const c = at ?? centre();
       const n = ids.length;
-      const el: El = { t: "file", id: newId(), blob, name: f.name, mime: f.type, x: snap(c.x - 120 + n * 24), y: snap(c.y - 32 + n * 80), w: 240, h: 64 };
+      // pictures, video, sound and PDFs open up in place; any card can be turned into a link from its menu
+      const kind = fileKind(f.type, f.name);
+      const size = kind === "other" ? { w: 240, h: 32 } : kind === "audio" ? { w: 320, h: 80 } : kind === "pdf" ? { w: 360, h: 460 } : { w: 360, h: 260 };
+      const el: El = { t: "file", id: newId(), blob, name: f.name, mime: f.type, x: snap(c.x - size.w / 2 + n * 24), y: snap(c.y - size.h / 2 + n * 80), ...size, ...(kind === "other" ? {} : { embed: true }) };
       next = D.add(next, el);
       ids.push(el.id);
     }
@@ -424,7 +443,7 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
       setSel(ids);
       setTool("select");
     }
-    if (tooBig) setNotice(`${tooBig === 1 ? "That file is" : "Those files are"} empty or over ${formatBytes(MAX_FILE_BYTES)}.`);
+    if (tooBig) setNotice(`${tooBig === 1 ? "That file" : "Those files"} couldn't be added: empty, too large, or out of storage.`);
   }
 
   const imageUrl = (blob: string) => images.get(blob)?.data.data;
@@ -672,6 +691,14 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
     }
   }
 
+  /** Switch a file card between a one-line link and the thing itself. Opening it up makes room. */
+  function toggleEmbed(card: D.FileCard) {
+    const on = !card.embed;
+    const kind = fileKind(card.mime, card.name);
+    const size = on ? (kind === "audio" ? { w: 320, h: 80 } : kind === "pdf" ? { w: 360, h: 460 } : { w: 360, h: 260 }) : { w: 240, h: 32 };
+    commit(D.update<D.FileCard>(doc, card.id, { embed: on || undefined, ...size }));
+  }
+
   const [viewing, setViewing] = useState<string | null>(null);
   function openCard(card: D.FileCard) {
     if (fileKind(card.mime, card.name) === "pdf") onOpenPdf(card.blob);
@@ -706,6 +733,9 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
       e,
       id || sel.length
         ? [
+            ...(els.length === 1 && els[0].t === "file" && fileKind(els[0].mime, els[0].name) !== "other"
+              ? [{ label: els[0].embed ? "Show as a link" : "Show in place", icon: "file" as IconName, onSelect: () => toggleEmbed(els[0] as D.FileCard) }]
+              : []),
             { label: "Edit text", icon: "edit", disabled: !editable, onSelect: () => id && startEdit(id) },
             { label: "Copy", icon: "copy", hint: "⌘C", onSelect: () => copySel() },
             { label: "Cut", hint: "⌘X", onSelect: () => copySel(true) },
@@ -912,15 +942,28 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
     if (e.t === "file") {
       const rec = stored.get(e.blob)?.data;
       const kind = fileKind(e.mime, e.name);
+      const only = sel.length === 1 && sel[0] === e.id;
+      if (e.embed && rec && kind !== "other") {
+        // Shown in place. The media takes the pointer only once the card is selected, so a click on an
+        // unselected card still selects and drags it, and a selected one can be played.
+        return (
+          <div key={e.id} className="absolute flex flex-col overflow-hidden bg-paper" style={{ ...sizeCss(e), border: `1.5px solid ${INK}`, opacity: ghost(e.id) }}>
+            <div className="flex h-6 shrink-0 items-center border-b px-2 font-mono text-[11px]" style={{ borderColor: INK }}>
+              <span className="truncate">{e.name}</span>
+            </div>
+            <div className="min-h-0 flex-1" style={{ pointerEvents: only ? "auto" : "none" }} onPointerDown={(ev) => only && ev.stopPropagation()}>
+              <CardMedia id={e.blob} rec={rec} kind={kind} onOpenPdf={onOpenPdf} />
+            </div>
+          </div>
+        );
+      }
       return (
-        <div key={e.id} title="Double-click to open" className="absolute flex items-center gap-3 overflow-hidden bg-paper px-3" style={{ ...sizeCss(e), border: `1.5px solid ${INK}`, opacity: ghost(e.id) }}>
-          <span className="grid size-9 shrink-0 place-items-center border font-mono text-[10px] font-semibold" style={{ borderColor: INK }}>
-            {kind === "pdf" ? "PDF" : kind === "video" ? "VID" : kind === "audio" ? "AUD" : (e.name.split(".").pop() ?? "").slice(0, 4).toUpperCase() || "FILE"}
+        <div key={e.id} title="Double-click to open" className="notch-sm absolute flex items-center gap-2 overflow-hidden bg-hair/60 px-2.5 text-[13px]" style={{ ...sizeCss(e), opacity: ghost(e.id) }}>
+          <span className="shrink-0 font-mono text-[10px] font-semibold text-muted">
+            {kind === "pdf" ? "PDF" : kind === "video" ? "VID" : kind === "audio" ? "AUD" : kind === "image" ? "IMG" : (e.name.split(".").pop() ?? "").slice(0, 4).toUpperCase() || "FILE"}
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-medium">{e.name}</span>
-            <span className="block font-mono text-[11px] text-muted">{rec ? formatBytes(rec.size) : "not here yet"}</span>
-          </span>
+          <span className="min-w-0 flex-1 truncate">{e.name}</span>
+          <span className="shrink-0 font-mono text-[11px] text-muted">{rec ? formatBytes(rec.size) : "…"}</span>
         </div>
       );
     }

@@ -3,9 +3,9 @@ import Suggestion from "@tiptap/suggestion";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { useContext } from "react";
 import { Icon } from "../icons";
-import { fileKind } from "../notes/files";
+import { fileKind, fileUrl } from "../notes/files";
 import { DrawingsCtx } from "./drawing";
-import { FileView } from "./FileView";
+import { canEmbed, FileChip, FileView } from "./FileView";
 import { renderList, type Cmd } from "./slash";
 import type { Entry, Page } from "../notes/types";
 
@@ -13,21 +13,57 @@ const ID = "[0-9a-fA-F-]{8,64}";
 
 // ── a file in the text: ::file[id]
 
-function FileBlock({ node, selected, deleteNode }: NodeViewProps) {
+function FileBlock({ node, selected, deleteNode, updateAttributes }: NodeViewProps) {
   const api = useContext(DrawingsCtx);
   const id = node.attrs.id as string;
   const rec = api?.files.get(id)?.data;
+  const link = node.attrs.link === true;
+  const remove = (
+    <button type="button" aria-label="Remove from page" title="Remove from this page (the file is kept for a day)" onClick={deleteNode} className="grid size-5 place-items-center text-muted hover:bg-ink hover:text-paper">
+      <Icon name="x" />
+    </button>
+  );
+  const embed = rec && canEmbed(rec) && (
+    <button type="button" aria-pressed={!link} title={link ? "Show it here" : "Show only a link"} onClick={() => updateAttributes({ link: !link })} className="px-1.5 hover:bg-ink hover:text-paper">
+      {link ? "Embed" : "Link"}
+    </button>
+  );
+  // As a link it is one slim line, like a tab; embedded it gets a frame with a small header.
+  if (rec && (link || !canEmbed(rec))) {
+    return (
+      <NodeViewWrapper className="my-1.5" data-file={id}>
+        <div contentEditable={false} style={selected ? { outline: "1px dashed var(--color-ink)", outlineOffset: 2 } : undefined}>
+          <FileChip
+            id={id}
+            rec={rec}
+            onOpenPdf={api?.openPdf}
+            onDownload={async () => {
+              const a = document.createElement("a");
+              a.href = await fileUrl(id, rec);
+              a.download = rec.name;
+              a.click();
+            }}
+            trailing={
+              <>
+                {embed && <span className="text-[13px] text-muted [&>button]:text-muted">{embed}</span>}
+                {remove}
+              </>
+            }
+          />
+        </div>
+      </NodeViewWrapper>
+    );
+  }
   return (
     <NodeViewWrapper className="my-4" data-file={id}>
       <figure contentEditable={false} className={`m-0 border bg-paper ${selected ? "border-ink" : "border-hair"}`} style={selected ? { outline: "1px dashed var(--color-ink)", outlineOffset: 3 } : undefined}>
         <div className="flex h-8 items-center gap-2 border-b border-hair px-2.5 font-mono text-[12px] text-muted">
           <Icon name="file" />
           <span className="min-w-0 flex-1 truncate">{rec ? rec.name : "Missing file"}</span>
-          <button type="button" aria-label="Remove from page" title="Remove from this page (the file is kept for a day)" onClick={deleteNode} className="grid size-6 place-items-center hover:bg-ink hover:text-paper">
-            <Icon name="x" />
-          </button>
+          {embed}
+          {remove}
         </div>
-        {rec ? <FileView id={id} rec={rec} onOpenPdf={api?.openPdf} /> : <p className="m-0 grid h-20 place-items-center font-mono text-[12px] text-muted">This file was deleted or isn't here yet.</p>}
+        {rec ? <FileView id={id} rec={rec} embed={!link} onOpenPdf={api?.openPdf} /> : <p className="m-0 grid h-20 place-items-center font-mono text-[12px] text-muted">This file was deleted or isn't here yet.</p>}
       </figure>
     </NodeViewWrapper>
   );
@@ -39,9 +75,9 @@ export const FileEmbed = Node.create({
   atom: true,
   selectable: true,
   draggable: true,
-  addAttributes: () => ({ id: { default: "" } }),
-  parseHTML: () => [{ tag: "div[data-file]", getAttrs: (el) => ({ id: (el as HTMLElement).dataset.file ?? "" }) }],
-  renderHTML: ({ node }) => ["div", { "data-file": node.attrs.id }],
+  addAttributes: () => ({ id: { default: "" }, link: { default: false } }),
+  parseHTML: () => [{ tag: "div[data-file]", getAttrs: (el) => ({ id: (el as HTMLElement).dataset.file ?? "", link: (el as HTMLElement).dataset.link === "1" }) }],
+  renderHTML: ({ node }) => ["div", { "data-file": node.attrs.id, "data-link": node.attrs.link ? "1" : "0" }],
   addNodeView: () => ReactNodeViewRenderer(FileBlock),
   markdownTokenName: "fileEmbed",
   markdownTokenizer: {
@@ -49,12 +85,12 @@ export const FileEmbed = Node.create({
     level: "block",
     start: (src: string) => src.indexOf("::file["),
     tokenize: (src: string) => {
-      const m = new RegExp(`^::file\\[(${ID})\\][ \\t]*(?:\\n|$)`).exec(src);
-      return m ? ({ type: "fileEmbed", raw: m[0], id: m[1] } as never) : undefined;
+      const m = new RegExp(`^::file\\[(${ID})( link)?\\][ \\t]*(?:\\n|$)`).exec(src);
+      return m ? ({ type: "fileEmbed", raw: m[0], id: m[1], link: !!m[2] } as never) : undefined;
     },
   },
-  parseMarkdown: (token) => ({ type: "fileEmbed", attrs: { id: String((token as { id?: string }).id ?? "") } }),
-  renderMarkdown: (node: { attrs?: { id?: string } }) => `::file[${node.attrs?.id ?? ""}]\n`,
+  parseMarkdown: (token) => ({ type: "fileEmbed", attrs: { id: String((token as { id?: string }).id ?? ""), link: (token as { link?: boolean }).link === true } }),
+  renderMarkdown: (node: { attrs?: { id?: string; link?: boolean } }) => `::file[${node.attrs?.id ?? ""}${node.attrs?.link ? " link" : ""}]\n`,
 });
 
 /** Files dropped or pasted into the text become file blocks at that spot. */

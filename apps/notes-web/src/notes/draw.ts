@@ -26,7 +26,7 @@ export type Arrow = Common & { t: "arrow"; id: string; a: End; b: End; label: st
 /** An image on the board. The pixels live in their own record (`blob`), so the drawing stays small. */
 export type Pic = Common & { t: "image"; id: string; x: number; y: number; w: number; h: number; blob: string };
 /** A file on the board (a PDF, a video, anything): a card that opens it. The bytes are their own record. */
-export type FileCard = Common & { t: "file"; id: string; x: number; y: number; w: number; h: number; blob: string; name: string; mime: string };
+export type FileCard = Common & { t: "file"; id: string; x: number; y: number; w: number; h: number; blob: string; name: string; mime: string; /** Shown in place (picture, video, sound, PDF) rather than as a one-line card. */ embed?: boolean };
 export type El = Box | Sticky | Label | Pen | Arrow | Pic | FileCard;
 export type Doc = { v: 1; els: El[] };
 
@@ -89,7 +89,7 @@ export function parse(body: string): Doc {
         el = { t: "arrow", id, a: readEnd(v.a), b: readEnd(v.b), label: str(v.label), dashed: v.dashed === true, head: v.head !== false };
         break;
       case "file":
-        if (typeof v.blob === "string" && v.blob) el = { t: "file", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 240), 120, 2000), h: clamp(num(v.h, 64), 48, 2000), blob: v.blob.slice(0, 64), name: str(v.name).slice(0, 200), mime: str(v.mime).slice(0, 100) };
+        if (typeof v.blob === "string" && v.blob) el = { t: "file", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 240), 120, 2000), h: clamp(num(v.h, 32), 28, 2000), blob: v.blob.slice(0, 64), name: str(v.name).slice(0, 200), mime: str(v.mime).slice(0, 100), ...(v.embed === true ? { embed: true } : {}) };
         break;
       case "image":
         if (typeof v.blob === "string" && v.blob) el = { t: "image", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 200), 16, 50000), h: clamp(num(v.h, 150), 16, 50000), blob: v.blob.slice(0, 64) };

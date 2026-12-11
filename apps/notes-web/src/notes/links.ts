@@ -22,4 +22,4 @@ export function backlinks(pages: Iterable<Entry<Page>>, target: string): Entry<P
 
 /** A page link in the exported markdown: readable anywhere, no ids. */
 export const exportLinks = (md: string) =>
-  md.replace(new RegExp(`\\[\\[${ID}\\|([^\\]\\n]*)\\]\\]`, "g"), "[[$1]]").replace(new RegExp(`^::file\\[${ID}\\]\\s*$`, "gm"), "(attached file)");
+  md.replace(new RegExp(`\\[\\[${ID}\\|([^\\]\\n]*)\\]\\]`, "g"), "[[$1]]").replace(new RegExp(`^::file\\[${ID}(?: link)?\\]\\s*$`, "gm"), "(attached file)");
