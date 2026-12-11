@@ -21,3 +21,19 @@ test("search text and exports show titles, not ids", () => {
   assert.equal(plainText(`go to [[${A}|The plan]] now`), "go to The plan now");
   assert.equal(exportLinks(`go to [[${A}|The plan]]\n\n::file[${B}]\n`), "go to [[The plan]]\n\n(attached file)");
 });
+
+import { drawingToText, textToDrawing } from "./convert.ts";
+import { parse } from "./draw.ts";
+
+test("a text page becomes stacked text boxes, and back to words", () => {
+  let n = 0;
+  const json = textToDrawing("# Title\n\nfirst para\nsecond line\n\n- a\n- b", () => `id${n++}`);
+  const d = parse(json);
+  assert.equal(d.els.length, 3);
+  assert.ok(d.els[1].t === "text" && d.els[1].y > d.els[0].y);
+  assert.match(drawingToText(d, "x1"), /^::drawing\[x1\]\n\nTitle\n\nfirst para second line/);
+});
+
+test("a resized drawing embed still counts as a link", () => {
+  assert.deepEqual([...linksOf(`::drawing[${A} h=320]`)], [A]);
+});

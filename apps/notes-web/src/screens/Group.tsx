@@ -9,6 +9,7 @@ import { Editor } from "./Editor";
 import { Canvas } from "./Canvas";
 const PdfReader = lazy(() => import("./PdfReader").then((m) => ({ default: m.PdfReader })));
 import { isCanvas, isPdfPage } from "../notes/page";
+import { backlinks } from "../notes/links";
 
 export type GroupCtx = {
   ws: Workspace;
@@ -370,7 +371,7 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
                 <PdfReader key={`${leaf.id}:${active.id}`} page={active} files={ctx.files} onChange={(patch) => ctx.onEdit(active.id, patch)} />
               </Suspense>
             ) : isCanvas(active.data) ? (
-              <Canvas key={`${leaf.id}:${active.id}`} page={active} images={ctx.images} saveImage={ctx.saveImage} files={ctx.files} saveFile={ctx.saveFile} onOpenPdf={ctx.onOpenPdf} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+              <Canvas key={`${leaf.id}:${active.id}`} page={active} images={ctx.images} saveImage={ctx.saveImage} files={ctx.files} saveFile={ctx.saveFile} onOpenPdf={ctx.onOpenPdf} usedIn={backlinks(ctx.pages.values(), active.id)} onOpenPage={(id) => dispatch({ type: "open", page: id })} onChange={(patch) => ctx.onEdit(active.id, patch)} />
             ) : (
               <Editor key={`${leaf.id}:${active.id}`} page={active} drawings={{ pages: ctx.pages, images: ctx.images, files: ctx.files, addFile: ctx.saveFile, openPdf: ctx.onOpenPdf, open: (id) => dispatch({ type: "open", page: id }), create: ctx.createDrawing, createPage: ctx.createPage }} onChange={(patch) => ctx.onEdit(active.id, patch)} />
             )

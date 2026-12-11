@@ -186,3 +186,9 @@ test("export wraps sticky text and gives arrow labels a fill", () => {
   const d = doc({ ...arrow("r", { x: 0, y: 0 }, { x: 50, y: 0 }), label: "yes" });
   assert.match(toSvg(d), /fill="#000"[^>]*>yes</);
 });
+
+test("a long box title wraps inside the exported box", () => {
+  const d = parse(JSON.stringify({ v: 1, els: [{ t: "box", id: "a", x: 0, y: 0, w: 160, h: 90, title: "A very long title that cannot fit on one line", sub: "" }] }));
+  const svg = toSvg(d);
+  assert.ok((svg.match(/<text /g) ?? []).length >= 2);
+});

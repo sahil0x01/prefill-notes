@@ -557,8 +557,12 @@ export function toSvg(d: Doc, pad = 24, images: (blob: string) => string | undef
       const cx = e.shape ? e.x + e.w / 2 : e.x + 16, anchorAttr = e.shape ? ' text-anchor="middle"' : "";
       const ty = e.shape ? e.y + e.h / 2 - (e.sub ? 14 : 8) : e.y + 6;
       const textInk = e.fill ? "#1e1e1e" : dark ? "#fff" : "#000";
-      parts.push(lines(e.title, cx, ty, 16, `font-weight="600" fill="${textInk}"${anchorAttr}`));
-      if (e.sub) parts.push(lines(e.sub, cx, ty + 24, 12, `fill="${e.fill ? "#444" : dark ? "#ddd" : "#666"}"${anchorAttr}`));
+      const room = e.shape ? e.w * 0.62 : e.w - 32;
+      const title = wrap(e.title, room, 16);
+      const rows = title.split("\n").length;
+      const top = e.shape ? e.y + e.h / 2 - (rows * 16 * 1.3) / 2 - (e.sub ? 10 : 4) : ty;
+      parts.push(lines(title, cx, top, 16, `font-weight="600" fill="${textInk}"${anchorAttr}`));
+      if (e.sub) parts.push(lines(wrap(e.sub, room, 12), cx, top + rows * 16 * 1.3 + 4, 12, `fill="${e.fill ? "#444" : dark ? "#ddd" : "#666"}"${anchorAttr}`));
     } else if (e.t === "sticky") {
       parts.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="6" fill="#ffec99" stroke="#00000022" stroke-width="1"/>`);
       parts.push(lines(wrap(e.text, e.w - 28, 15), e.x + 14, e.y + 6, 15, 'fill="#1e1e1e"'));

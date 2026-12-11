@@ -8,6 +8,8 @@ import { download, fileName } from "../notes/text";
 import { MAX_IMPORT_BYTES, isImportable, parseImport } from "../notes/importer";
 import { exportOf, isCanvas, isPdfPage, wordsIn } from "../notes/page";
 import { isPdf } from "../notes/files";
+import { drawingToText, textToDrawing } from "../notes/convert";
+import { parse } from "../notes/draw";
 import { childFolders, childPages, pathOf } from "../notes/tree";
 import type { Entry, Page } from "../notes/types";
 import { activePage, focusedLeaf, initialWorkspace, parseWorkspace, reduce } from "../notes/workspace";
@@ -156,6 +158,18 @@ export function Shell({
     download(`${fileName(p.data.title)}.${x.ext}`, x.text, x.mime);
   };
 
+  /** The other kind of page, made from this one. A copy: nothing is removed. */
+  function convertPage(p: Entry<Page>) {
+    const title = p.data.title || "Untitled";
+    if (isCanvas(p.data)) {
+      const id = notes.createPage(p.data.notebook, `${title.replace(/ \(drawing\)$/, "")} (text)`, "");
+      notes.editPage(id, { body: drawingToText(parse(p.data.body), p.id) });
+      open(id);
+    } else {
+      open(notes.createPage(p.data.notebook, `${title.replace(/ \(text\)$/, "")} (drawing)`, textToDrawing(p.data.body), "canvas"));
+    }
+  }
+
   /** Open a stored PDF in the reader, making its page the first time. */
   const openPdf = (file: string) => dispatch({ type: "open", page: notes.pdfPageFor(file, notes.files.get(file)?.data.name ?? "PDF") });
 
@@ -281,6 +295,7 @@ export function Shell({
     { id: "next", label: "Next tab", icon: "chevron-right", hint: "Alt ]", run: () => dispatch({ type: "cycle", delta: 1 }) },
     { id: "prev", label: "Previous tab", icon: "chevron-right" as IconName, hint: "Alt [", run: () => dispatch({ type: "cycle", delta: -1 }) },
     ...(page ? [{ id: "export", label: "Export this page", icon: "download" as IconName, run: () => exportPage(page) }, { id: "delete", label: "Delete this page", icon: "trash" as IconName, run: () => void removeActive() }] : []),
+    ...(page && !isPdfPage(page.data) ? [{ id: "convert", label: isCanvas(page.data) ? "Make a text page from this drawing (copy)" : "Make a drawing from this page (copy)", icon: (isCanvas(page.data) ? "file" : "canvas") as IconName, run: () => convertPage(page) }] : []),
     { id: "import", label: "Import PDFs and markdown files…", icon: "archive", run: () => importInput.current?.click() },
     { id: "export-all", label: "Export everything as markdown", icon: "download", run: exportAll },
     ...THEMES.map((t) => ({ id: `theme-${t.id}`, label: `Theme: ${t.label}`, icon: "palette" as IconName, run: () => setTheme(t.id) })),

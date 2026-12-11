@@ -6,7 +6,7 @@ const ID = "[0-9a-fA-F-]{8,64}";
 export function linksOf(body: string): Set<string> {
   const out = new Set<string>();
   for (const m of body.matchAll(new RegExp(`\\[\\[(${ID})\\|[^\\]\\n]*\\]\\]`, "g"))) out.add(m[1]);
-  for (const m of body.matchAll(new RegExp(`^::drawing\\[(${ID})\\]`, "gm"))) out.add(m[1]);
+  for (const m of body.matchAll(new RegExp(`^::drawing\\[(${ID})(?: h=\\d+)?\\]`, "gm"))) out.add(m[1]);
   return out;
 }
 

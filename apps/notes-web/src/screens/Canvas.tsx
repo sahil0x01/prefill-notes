@@ -137,9 +137,54 @@ type Props = {
   /** Store any file as a record; null when it is empty or too big. */
   saveFile: (f: File) => Promise<string | null>;
   onOpenPdf: (fileId: string) => void;
+  /** Text pages that show this drawing, and a way to open one. */
+  usedIn: Entry<Page>[];
+  onOpenPage: (id: string) => void;
 };
 
-export function Canvas({ page, onChange, images, saveImage, files: stored, saveFile, onOpenPdf }: Props) {
+/** A small map of everything on the board, with the part in view outlined. Click to go there. */
+function Minimap({ doc, view, size, measure, onJump }: { doc: Doc; view: View; size: { width: number; height: number }; measure: D.Measure; onJump: (p: Pt) => void }) {
+  const W = 160, H = 100;
+  const b = D.contentBounds(doc, undefined, measure);
+  if (!b) return null;
+  const vx = -view.x / view.k, vy = -view.y / view.k, vw = size.width / view.k, vh = size.height / view.k;
+  const x0 = Math.min(b.x, vx), y0 = Math.min(b.y, vy);
+  const x1 = Math.max(b.x + b.w, vx + vw), y1 = Math.max(b.y + b.h, vy + vh);
+  const s = Math.min(W / (x1 - x0), H / (y1 - y0));
+  const ox = (W - (x1 - x0) * s) / 2, oy = (H - (y1 - y0) * s) / 2;
+  const at = (x: number, y: number) => ({ x: ox + (x - x0) * s, y: oy + (y - y0) * s });
+  const count = doc.els.length;
+  return (
+    <div data-ui className="absolute right-3 bottom-3 hidden sm:block" onPointerDown={(e) => e.stopPropagation()}>
+      <div className={`p-1 ${ISLAND}`} style={{ boxShadow: LIFT }}>
+        <svg
+          width={W}
+          height={H}
+          role="img"
+          aria-label={`Map of the drawing. ${count} ${count === 1 ? "shape" : "shapes"}. Click to move there.`}
+          className="block cursor-pointer"
+          onPointerDown={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            onJump({ x: x0 + (e.clientX - r.left - ox) / s, y: y0 + (e.clientY - r.top - oy) / s });
+          }}
+        >
+          {doc.els.map((e) => {
+            const r = D.contentBounds(doc, [e.id], measure);
+            if (!r) return null;
+            const p = at(r.x, r.y);
+            return <rect key={e.id} x={p.x} y={p.y} width={Math.max(1.5, r.w * s)} height={Math.max(1.5, r.h * s)} fill="currentColor" opacity={0.55} />;
+          })}
+          <rect x={at(vx, vy).x} y={at(vx, vy).y} width={vw * s} height={vh * s} fill="none" stroke="currentColor" strokeWidth={1.5} />
+        </svg>
+        <p className="m-0 mt-0.5 text-right font-mono text-[10px] text-muted">
+          {count} {count === 1 ? "shape" : "shapes"}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function Canvas({ page, onChange, images, saveImage, files: stored, saveFile, onOpenPdf, usedIn, onOpenPage }: Props) {
   const { body } = page.data;
   const root = useRef<HTMLDivElement>(null);
   const files = useRef<HTMLInputElement>(null);
@@ -650,7 +695,7 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
 
   const selectAll = () => pick(doc.els.filter((x) => !x.locked).map((x) => x.id));
 
-  function onContextMenu(e: React.MouseEvent) {
+  function onContextMenu(e: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void }) {
     const p = toCanvas(e);
     const id = D.hit(doc, p, grab, measure);
     if (id && !sel.includes(id)) pick([id]);
@@ -690,7 +735,17 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
     const tag = (e.target as HTMLElement).tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
     const mod = e.metaKey || e.ctrlKey;
-    if (e.code === "Space") {
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      // the keyboard way to the right-click menu: at the selection, or the middle of the board
+      const r = rectOfView();
+      const b = sel.length ? D.contentBounds(doc, sel, measure) : null;
+      onContextMenu({
+        clientX: b ? r.left + view.x + (b.x + b.w / 2) * view.k : r.left + r.width / 2,
+        clientY: b ? r.top + view.y + (b.y + b.h / 2) * view.k : r.top + r.height / 2,
+        preventDefault: () => e.preventDefault(),
+        stopPropagation: () => e.stopPropagation(),
+      });
+    } else if (e.code === "Space") {
       e.preventDefault();
       setSpace(true);
     } else if (mod && e.code === "KeyZ") {
@@ -1072,6 +1127,21 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
         className="absolute top-[68px] left-3 w-[min(220px,calc(100%-1.5rem))] truncate rounded-md bg-transparent px-2 py-1 text-[14px] font-semibold tracking-[-0.01em] outline-none placeholder:text-muted/60 hover:bg-hair/40 focus:bg-paper focus:ring-1 focus:ring-accent"
       />
 
+      {usedIn.length > 0 && (
+        <button
+          type="button"
+          data-ui
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            cm.at(r.left, r.bottom + 4, usedIn.slice(0, 12).map((p) => ({ label: p.data.title || "Untitled", icon: "file" as IconName, onSelect: () => onOpenPage(p.id) })));
+          }}
+          className="absolute top-[70px] left-[236px] px-2 py-1 font-mono text-[11px] text-muted hover:text-ink"
+        >
+          Also in {usedIn.length} {usedIn.length === 1 ? "page" : "pages"}
+        </button>
+      )}
+
       {/* properties */}
       {showPanel && (
         <div data-ui className={`enter [--enter-y:-4px] absolute top-[108px] left-3 max-h-[calc(100%-180px)] w-[240px] space-y-3 overflow-y-auto p-3 ${ISLAND}`} style={{ boxShadow: LIFT }} role="group" aria-label="Properties" onPointerDown={(e) => e.stopPropagation()}>
@@ -1221,6 +1291,8 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
           {notice}
         </button>
       )}
+
+      {ready && doc.els.length > 0 && <Minimap doc={doc} view={view} size={rectOfView()} measure={measure} onJump={(p) => { const r = rectOfView(); setView((v) => ({ ...v, x: r.width / 2 - p.x * v.k, y: r.height / 2 - p.y * v.k })); }} />}
 
       {/* zoom, history, grid, export */}
       <div data-ui className="absolute bottom-3 left-3 flex items-center gap-2" onPointerDown={(e) => e.stopPropagation()}>
