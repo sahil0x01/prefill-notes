@@ -344,7 +344,7 @@ function PlanCard({ me, onChanged, onBack }: { me: Me; onChanged: (me: Me) => vo
   );
 }
 
-/** Deleting the account removes every note on the server, and ends any paid plan. */
+/** Deleting the account removes everything it stored in every prefill app, and ends any paid plan. */
 function DeleteAccount({ me }: { me: Me }) {
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
