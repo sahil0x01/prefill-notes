@@ -262,6 +262,7 @@ pub(crate) async fn session_user(state: &AppState, headers: &HeaderMap) -> Resul
         ApiError::SERVER
     })?
     .ok_or(unauthorized)
+    .inspect(|u| crate::observe::identify(u.id))
 }
 
 pub(crate) fn with_session(token: &str, secure: bool, status: StatusCode, me: Me) -> Response {

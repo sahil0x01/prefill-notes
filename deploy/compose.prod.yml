@@ -6,8 +6,9 @@
 #     (deploy/shared-caddy.Caddyfile)
 #   - the shared Postgres is `postgres`; accounts and the waitlist live in schema prefill_notes
 #
-# Usage, from /opt/prefill-notes (.env holds DATABASE_URL and AUTH_SECRET, mode 600):
-#   docker compose -f deploy/compose.prod.yml up -d --build
+# Usage, from /opt/prefill-notes (.env holds DATABASE_URL and AUTH_SECRET, mode 600;
+# --env-file lets the build read VITE_SENTRY_DSN and TRACKER_ORIGIN from it too):
+#   docker compose --env-file .env -f deploy/compose.prod.yml up -d --build
 name: prefill-notes-prod
 
 x-logging: &logging
@@ -36,6 +37,11 @@ services:
     build:
       context: ..
       dockerfile: apps/notes-web/Dockerfile
+      args:
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+    environment:
+      # the tracker's origin, e.g. https://bugs.example.com, so the page may send reports there
+      TRACKER_ORIGIN: ${TRACKER_ORIGIN:-}
     image: prefill-notes-app:local
     restart: unless-stopped
     logging: *logging

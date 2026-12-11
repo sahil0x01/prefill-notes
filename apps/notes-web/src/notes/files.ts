@@ -1,6 +1,7 @@
 import * as Comlink from "comlink";
 import { api, ApiError } from "../api";
 import { vault } from "../crypto/client";
+import { report } from "../report";
 import type { FileRec } from "./types";
 
 /** Without object storage a file is one encrypted record, so there is a ceiling. */
@@ -47,9 +48,15 @@ const urls = new Map<string, string>();
 async function fetchBlob(id: string): Promise<Uint8Array> {
   const { url } = await api.blobUrl(id);
   const res = await fetch(url);
-  if (!res.ok) throw new Error("download failed");
+  if (!res.ok) {
+    void report("download", new Error("download failed"), { status: String(res.status) });
+    throw new Error("download failed");
+  }
   const plain = await vault.openBlob(id, Comlink.transfer(new Uint8Array(await res.arrayBuffer()), []));
-  if (!plain) throw new Error("this file didn't decrypt");
+  if (!plain) {
+    void report("download", new Error("file did not decrypt"));
+    throw new Error("this file didn't decrypt");
+  }
   return plain;
 }
 

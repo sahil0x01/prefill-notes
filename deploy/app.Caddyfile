@@ -16,12 +16,14 @@
 	header @shell Cache-Control "no-cache"
 
 	# 'wasm-unsafe-eval' is for libsodium (WebAssembly); the crypto runs in a
-	# same-origin Web Worker. Nothing else may be loaded or called.
+	# same-origin Web Worker. Large files go straight to the R2 bucket (encrypted, over a signed
+	# URL), media plays from blob: URLs made after decrypting, and error reports go to the tracker
+	# named by TRACKER_ORIGIN (empty when reporting is off). Nothing else may be loaded or called.
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options nosniff
 		Referrer-Policy no-referrer
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.r2.cloudflarestorage.com {$TRACKER_ORIGIN:}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
 		-Server
 	}
 

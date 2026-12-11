@@ -352,10 +352,22 @@ start without a way to send mail. Add the `POLAR_*` settings above to turn on pa
 
 ```bash
 cd /opt/prefill-notes && git pull --ff-only
-docker compose -f deploy/compose.prod.yml up -d --build
+docker compose --env-file .env -f deploy/compose.prod.yml up -d --build
 curl -fsS https://notes.prefill.here/api/health
 curl -fsS https://app.notes.prefill.here/api/health
 ```
+
+**Error tracking.** Point it at Bugsink (or Sentry) and uncaught errors, panics, failed
+requests and anything the API logs at `error` arrive as reports. Set `SENTRY_DSN` for the API,
+and `VITE_SENTRY_DSN` plus `TRACKER_ORIGIN` for the app (the DSN is baked into the app image, so
+rebuild it; `TRACKER_ORIGIN` is the tracker's address, added to the page's CSP). Unset, nothing
+is sent and nothing extra is loaded. Reports never contain note text, titles, file names, keys,
+request bodies, cookies, query strings, IP addresses or emails: only the error, its stack, the
+route (ids replaced by `:id`), the app version and an anonymous account id. Every API response
+carries `X-Request-Id`; the same id is on that request's log lines (`LOG_FORMAT=json`) and on both
+the server's and the browser's report, so one failure can be followed across all three. A crash
+screen shows a short report code a user can send you. Source maps are not uploaded, so browser
+stack traces are minified.
 
 The shared Caddy needs the updated site blocks too: copy
 `deploy/shared-caddy.Caddyfile` into `/opt/prefill-code/Caddyfile` and reload it.

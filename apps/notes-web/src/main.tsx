@@ -5,11 +5,19 @@ import "@fontsource-variable/geist-mono";
 import "./styles.css";
 import { App } from "./App";
 import { applyTheme } from "./theme";
+import { Crashed } from "./Crashed";
+import { report, startReporting } from "./report";
 
 applyTheme();
+startReporting();
 
-createRoot(document.getElementById("root")!).render(
+// React reports render errors here, not to window.onerror.
+createRoot(document.getElementById("root")!, {
+  onUncaughtError: (error) => void report("render", error),
+}).render(
   <StrictMode>
-    <App />
+    <Crashed>
+      <App />
+    </Crashed>
   </StrictMode>,
 );

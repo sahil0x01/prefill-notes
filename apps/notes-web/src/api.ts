@@ -1,3 +1,4 @@
+import { report, reportUser, routeOf } from "./report";
 import type { Kdf, KeyBundle, PasswordChange, Recovered, RecoveryKeyChange } from "./crypto/client";
 
 export type Me = {
@@ -33,9 +34,14 @@ async function call<T>(path: string, body?: unknown, method?: "PUT" | "DELETE"):
     throw new ApiError("network", 0);
   }
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  // Reports are tagged with the account's id (never the email) so one person's trouble can be followed.
+  const who = (data as { user?: { id?: unknown } }).user?.id;
+  if (res.ok && typeof who === "string") reportUser(who);
   if (!res.ok) {
     // Signed out from another device, or the session ran out: let the app go back to the login screen.
     if (res.status === 401 && data.error === "unauthorized" && path !== "/api/me") dispatchEvent(new Event(SESSION_ENDED));
+    // A 5xx is ours to fix. The request id ties this report to the server's log line and its own report.
+    if (res.status >= 500) void report("api", new ApiError(data.error ?? "server_error", res.status), { route: `${method ?? (body === undefined ? "GET" : "POST")} ${routeOf(path)}`, request_id: res.headers.get("x-request-id") ?? "", status: String(res.status) });
     throw new ApiError(data.error ?? "server_error", res.status);
   }
   return data;
@@ -68,7 +74,7 @@ export const api = {
   login: (email: string, authKey: string) => call<Me>("/api/auth/login", { email, auth_key: authKey }),
   signup: (email: string, authKey: string, kdf: Kdf, keys: KeyBundle) =>
     call<Me>("/api/auth/signup", { email, auth_key: authKey, kdf, keys }),
-  logout: () => call<{ ok: true }>("/api/auth/logout", {}),
+  logout: () => call<{ ok: true }>("/api/auth/logout", {}).finally(() => reportUser(null)),
   recoverStart: (email: string, recoveryAuthKey: string) =>
     call<{ recovery_wrapped_account_key: string }>("/api/auth/recover/start", { email, recovery_auth_key: recoveryAuthKey }),
   recoverFinish: (email: string, recoveryAuthKey: string, r: Recovered) =>

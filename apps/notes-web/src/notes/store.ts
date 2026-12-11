@@ -2,6 +2,7 @@ import { emptyDoc, parse, serialize } from "./draw";
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { api, ApiError, errorMessage } from "../api";
 import { vault } from "../crypto/client";
+import { report } from "../report";
 import { INLINE_BYTES, MAX_FILE_BYTES, maxFileBytes, parsePdf, readFile, serializePdf, storageInfo, uploadFile } from "./files";
 import { isContent, isFile, isNotebook, isPage, isPicture, type Content, type Entry, type Notebook, type Page } from "./types";
 
@@ -51,6 +52,7 @@ export function useNotes(onUsage: (bytes: number) => void) {
   usage.current = onUsage;
 
   const touch = () => bump();
+  const reportedOpen = useRef(false);
 
   /** Pull everything after the cursor. `force` applies the server's copy even over unsaved edits. */
   const pull = useCallback(async (force?: string) => {
@@ -58,6 +60,12 @@ export function useNotes(onUsage: (bytes: number) => void) {
       const page = await api.listRecords(cursor.current);
       const live = page.records.filter((r) => !r.deleted);
       const opened = await vault.openRecords(live.map((r) => ({ id: r.id, ciphertext: r.ciphertext })));
+      const unreadable = opened.filter((d) => !isContent(d)).length;
+      if (unreadable && !reportedOpen.current) {
+        // Records that won't decrypt or parse: only the count is sent, never anything about them.
+        reportedOpen.current = true;
+        void report("sync", new Error("records did not open"), { count: String(unreadable) });
+      }
       const byId = new Map(live.map((r, i) => [r.id, opened[i]]));
       for (const r of page.records) {
         const keepLocal = dirty.current.has(r.id) && r.id !== force;
@@ -256,6 +264,8 @@ export function useNotes(onUsage: (bytes: number) => void) {
         await uploadFile(id, f);
       } catch (e) {
         void api.deleteBlob(id).catch(() => {}); // free the reserved room if the upload half-happened
+        // A refusal (out of room, too big) is the person's to fix; anything else is ours.
+        if (!(e instanceof ApiError && e.status < 500)) void report("upload", e, { size: f.size > 50 << 20 ? ">50MB" : f.size > 10 << 20 ? ">10MB" : "<=10MB" });
         setState({ save: { kind: "error", message: errorMessage(e) } });
         return null;
       }

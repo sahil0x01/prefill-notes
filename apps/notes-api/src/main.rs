@@ -5,6 +5,7 @@ mod account;
 mod auth;
 mod billing;
 mod blobs;
+mod observe;
 mod mail;
 mod recovery;
 mod records;
@@ -25,7 +26,7 @@ use sqlx::{
     PgPool,
 };
 use tower_http::trace::TraceLayer;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer};
 use util::RateLimiter;
 
 /// The schema this service owns inside a shared Postgres. One schema per product.
@@ -157,7 +158,15 @@ fn router(state: AppState) -> Router {
         .route("/api/blobs/{id}", get(blobs::download).delete(blobs::remove))
         .route("/api/blobs/{id}/commit", post(blobs::commit))
         .route("/api/me", get(auth::me))
-        .layer(TraceLayer::new_for_http())
+        // One line per request: status and time, inside the request's own span (id, route).
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(tower_http::trace::DefaultMakeSpan::new().level(tracing::Level::DEBUG))
+                .on_response(tower_http::trace::DefaultOnResponse::new().level(tracing::Level::INFO))
+                // handlers log the cause themselves; this line is only context for it
+                .on_failure(tower_http::trace::DefaultOnFailure::new().level(tracing::Level::WARN)),
+        )
+        .layer(axum::middleware::from_fn(observe::request))
         .with_state(state)
 }
 
@@ -204,17 +213,24 @@ fn mail_config(require_verification: bool) -> anyhow::Result<(mail::Mailer, Stri
     Ok((mailer, app_url))
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
+    // The reporter starts before the runtime so it also sees panics in worker threads.
+    let reporter = observe::init();
     let json_logs = std::env::var("LOG_FORMAT").is_ok_and(|v| v == "json");
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("notes_api=info,tower_http=info"));
-    if json_logs {
-        tracing_subscriber::fmt().json().with_env_filter(filter).init();
-    } else {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+    let lines = if json_logs { tracing_subscriber::fmt::layer().json().boxed() } else { tracing_subscriber::fmt::layer().boxed() };
+    // Errors become reports; warnings and info become the breadcrumbs shown with them.
+    tracing_subscriber::registry().with(filter).with(lines).with(reporter.is_some().then(|| sentry::integrations::tracing::ErrorLayer::new().with_filter(tracing_subscriber::filter::LevelFilter::ERROR)))
+        .with(reporter.is_some().then(sentry::integrations::tracing::BreadcrumbLayer::new)).init();
+    if reporter.is_some() {
+        tracing::info!("error reporting is on");
     }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
 
     let database_url = std::env::var("DATABASE_URL")
         .ok()
