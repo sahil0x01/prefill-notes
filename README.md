@@ -7,7 +7,7 @@ Zero-knowledge everyday apps: the server stores and syncs your data but can't re
 | Path | What |
 | --- | --- |
 | `apps/landing-web` | Notes landing page with get-started and sign-in links (React, Vite, Tailwind v4) |
-| `apps/notes-api` | Accounts, sync and billing API (Rust, Axum, sqlx, Postgres) |
+| `apps/notes-api` | Sync and file storage API (Rust, Axum, sqlx, Postgres). Sign-in, plans and billing are the shared prefill account ([prefill-accounts](https://github.com/sahil0x01/prefill-accounts)) |
 | `apps/demo-video` | Hero demo video (Remotion), built from the Notes design. `pnpm --filter @prefill/demo-video render` writes the MP4, WebM and poster into `apps/landing-web/public/demo`; `stills` writes the screenshots |
 | `deploy/compose.yml` | A local Postgres for development |
 | `deploy/compose.prod.yml` | Production: landing page + API on the shared VPS network |
@@ -19,7 +19,8 @@ server, and keeps its tables in its own schema, reached through its own login:
 
 | Product | Schema | Login |
 | --- | --- | --- |
-| Notes (accounts and waitlist) | `prefill_notes` | `prefill_notes` |
+| Accounts, plans and billing (prefill-accounts) | `prefill_accounts` | `prefill_accounts` |
+| Notes (notes, files and waitlist) | `prefill_notes` | `prefill_notes` |
 
 The API sets `search_path` to its schema (`DATABASE_SCHEMA`, default `prefill_notes`) on
 every connection, so its tables and sqlx's `_sqlx_migrations` history live there and
@@ -57,45 +58,59 @@ SQL
 
 Then set `DATABASE_URL=postgres://prefill_notes:prefill_notes_dev@localhost:5434/prefill` in `.env` and:
 
+Sign-in comes from the shared account service, so run [prefill-accounts](https://github.com/sahil0x01/prefill-accounts)
+on `127.0.0.1:8090` too (see its README), with Notes in its `APPS` and the same `INTERNAL_TOKEN`
+as this `.env`. The app's dev server sends `/api/auth`, `/api/account` and `/api/billing` there.
+
 ```bash
 cargo run -p notes-api              # API on :8080, runs migrations in prefill_notes
 pnpm install && pnpm dev:landing       # landing page on :5180, proxies /api
 pnpm dev:notes                         # the app on :5181, proxies /api
 ```
 
-## Accounts and plans
+## Accounts, plans and billing
 
-Zero-knowledge: the browser turns the password into keys with Argon2id and splits
-the result in two. Only the **auth key** is sent (the server hashes it again); the
-**wrap key** never leaves the browser. A random **account key** encrypts everything
-the user owns and is stored wrapped twice, by the wrap key and by a **recovery key**
-shown once at signup. A keypair is made at signup too (private half wrapped by the
-account key) so sharing can come later without a key migration. All of this runs in
-a Web Worker (`apps/notes-web/src/crypto`); unlocked keys are never on the main thread
-and are not saved, so a reload asks for the password again.
+Notes has no accounts of its own. Sign-in, the encrypted key bundle, email verification,
+recovery, sessions, the plan and billing all belong to the shared prefill account
+([prefill-accounts](https://github.com/sahil0x01/prefill-accounts)), one account and one plan
+for every prefill app (Notes, Journal, Tasks). Its README documents the whole API. On the same
+host, the shared Caddy sends `/api/auth/*`, `/api/account/*` and `/api/billing/*` to it, and the
+session cookie (`prefill_session`, set for `prefill.here`) works on every prefill app.
+
+Zero-knowledge still holds: the browser turns the password into keys with Argon2id and splits
+the result in two. Only the **auth key** is sent; the **wrap key** never leaves the browser. A
+random **account key** encrypts everything the user owns and is stored wrapped twice, by the wrap
+key and by a **recovery key**. All of this runs in a Web Worker (`apps/notes-web/src/crypto`).
+
+How the Notes API uses the account:
+
+- Each request's session is checked with the account service (`GET /internal/session`, cached for
+  15 seconds), through the `prefill-account` crate.
+- **Storage is one total across every app.** Before a write grows what Notes stores, the API
+  reserves the bytes with the account service (`POST /internal/usage`), which checks the plan's
+  limit under a lock on the account, counting every app. A failed write gives the bytes back;
+  shrinking and deleting always give bytes back and are always allowed. Each reservation carries
+  an id, so a retry is counted once. Unverified accounts can't add data (`403 email_unverified`).
+- Every hour the API recounts what each member really stores here and sends the totals
+  (`PUT /internal/usage`), which corrects any count that drifted.
+- Deleting an account calls `POST /internal/purge` here, which removes that person's records and
+  files (and the R2 objects).
 
 | Endpoint | |
 | --- | --- |
-| `POST /api/auth/prelogin` `{email}` | KDF salt and cost. Unknown emails get a stable fake salt, so it can't be used to probe accounts |
-| `POST /api/auth/signup` `{email, auth_key, kdf, keys}` | `201` + session cookie. `409 email_taken`, `400 invalid_*` |
-| `POST /api/auth/login` `{email, auth_key}` | `200` + session cookie, or a generic `401 invalid_credentials` |
-| `POST /api/auth/logout` | Deletes the session, clears the cookie |
-| `POST /api/auth/verify-email` `{token}` | Confirms the address from the emailed link. No session needed; `400 invalid_token` if expired or used |
-| `POST /api/auth/resend-verification` | Emails a fresh link (older ones stop working). Session required, 3 per 10 min |
-| `POST /api/auth/recover/start` `{email, recovery_auth_key}` | Forgot the password: returns the account key wrapped by the recovery key, if the proof matches |
-| `POST /api/auth/recover/finish` | Sets the new password keys *and a new recovery key*, signs out every session, returns `200` + a new session |
-| `POST /api/account/password` | Change password (needs the current one). Other sessions are signed out |
-| `POST /api/account/recovery-key` | Replace the recovery key (needs the current password) |
 | `GET /api/records?since=N` | Encrypted records changed after change-feed position N (paged) |
 | `PUT /api/records/{id}` `{base_version, ciphertext}` | Create (`base_version` 0) or update a record; `409 version_conflict`, `402 storage_full`, `403 email_unverified` |
 | `DELETE /api/records/{id}?base_version=N` | Delete a record and free its storage |
-| `GET /api/me` | Account, plan, usage and the wrapped key bundle; `401` without a session |
+| `POST /internal/purge` `{user_id}` | Account service only (bearer `INTERNAL_TOKEN`): delete everything this person stored in Notes |
 
-Sessions are random 256-bit tokens in an `HttpOnly`, `SameSite=Strict` cookie, stored
-as SHA-256 hashes, valid for 30 days. Rate limits are per IP and per email, in memory.
+| Setting | |
+| --- | --- |
+| `ACCOUNTS_URL` | The account service, e.g. `http://accounts-api:8090` |
+| `INTERNAL_TOKEN` | 32+ characters, the same value as in prefill-accounts |
+| `APP_ID` | `notes` (the default) |
 
-Needs `AUTH_SECRET` (32+ random characters) in the environment. `COOKIE_SECURE`
-defaults to `true`; `.env.example` turns it off for plain-http local dev.
+Migration `0011_shared_accounts` moved Notes onto the shared account: the old account tables are
+kept, renamed `legacy_*`, and are no longer used.
 
 **Notebooks and pages.** Everything a person writes is a *record*: an id, a version and a
 blob. A notebook, a page, its title and which notebook it sits in are all *inside* the
@@ -183,46 +198,6 @@ block there and an entry in `src/theme.ts`. The choice is kept in `localStorage`
 text colour: `<Loading/>` for whole screens, `<Dither/>` for small marks, and `busy` on
 `<Button>`. Reach for those rather than writing a new spinner.
 
-**Recovery and password changes.** Nothing a person owns is encrypted with the password
-directly, so neither needs a re-encryption: the account key is just wrapped again.
-
-- *Change password* (Security page): the browser opens the account key with the current
-  password, wraps it under keys from the new one, and sends those. The current password
-  is checked twice (locally by opening the key, and by the server against the login hash).
-- *Recover* (`/recover`): the recovery key never leaves the browser. The browser derives a
-  separate subkey from it, the **recovery auth key**, and sends that as proof; the server
-  keeps an Argon2id hash of it. If it matches, the server returns the account key wrapped by
-  the recovery key. The browser opens it, wraps it under the new password, **and under a new
-  recovery key**, so the one just used is retired. Every session is signed out and a new one
-  starts. A wrong email, wrong key, and an account with no recovery key all return the same
-  `401 invalid_recovery`, after the same amount of hashing.
-- *New recovery key* (Security page): for a lost key, or for accounts made before recovery
-  keys could be used (the app nudges them).
-- The owner is emailed after each of these ("your password was changed", and so on).
-
-If a person loses both the password and the recovery key, their notes can't be opened by
-anyone. That is the point of zero-knowledge, and the signup screen says so.
-
-**Email verification.** A new account starts unverified. It can sign in and unlock, but the
-app shows "Check your email" until the link is opened, and anything that stores data must
-refuse unverified accounts (`user.email_verified` in `GET /api/me`). Links hold a random
-256-bit token in the URL *fragment* (so it never reaches a server log or a `Referer`),
-are stored as SHA-256 hashes, work once, and expire after 24 hours; a new link replaces
-older ones. The link works from any device, and the waiting page notices on its own.
-Accounts still unverified after 7 days are deleted (hourly job), so a typo doesn't hold an
-address forever.
-
-| Setting | |
-| --- | --- |
-| `APP_URL` | Public address of the app, used in links. Required when verification is on |
-| `RESEND_API_KEY`, `MAIL_FROM` | Send through Resend's API, e.g. `re_…` and `prefill Notes <hi@prefill.here>`; the sending domain must be verified in Resend |
-| `SMTP_URL`, `MAIL_FROM` | Any SMTP server instead, e.g. `smtps://resend:<api key>@smtp.resend.com:465`. Used only when `RESEND_API_KEY` is not set |
-| `LOG_EMAILS=true` | Local dev: write the message, link included, to the API log instead of sending it |
-| `REQUIRE_EMAIL_VERIFICATION=false` | Self-hosting without a mail server: accounts are verified at once |
-
-The API refuses to start with verification on and no way to send mail, so a misconfigured
-deploy fails loudly instead of locking everyone out.
-
 **Large files in object storage (Cloudflare R2).** Set `R2_ACCOUNT_ID` (or `R2_ENDPOINT` for any
 S3-compatible server), `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` and files over
 1 MB (up to 100 MB) are encrypted in the browser, in 4 MiB pieces, and uploaded straight to the
@@ -233,64 +208,15 @@ never finished (hourly check), and when the account is deleted. The bucket needs
 allowing GET, PUT and HEAD from the app's origin. With no `R2_*` settings, files stay inside
 records (25 MB cap), so nothing breaks.
 
-**Plans.** Every plan has every feature; plans differ only in storage. They are rows in
-the `plans` table, and `storage_used_bytes` is kept per user to enforce the limit.
+**Plans and billing.** One prefill plan covers every app, with a free tier; plans differ only in
+storage, counted across all apps. Plans, Polar checkout, the webhook, cancelling and the account
+page's billing calls all live in prefill-accounts. The Security page here shows the plan and
+storage and starts a checkout or a switch through it.
 
-| Plan | Storage | Monthly | Yearly |
-| --- | --- | --- | --- |
-| Free | 100 MB | $0 | $0 |
-| Plus | 10 GB | $3 | $30 |
-| Pro | 100 GB | $8 | $80 |
-| Self-hosted | your disk | free | free |
-
-Yearly is ten months' price. The landing page's `TIERS` (`apps/landing-web/src/App.tsx`)
-repeats these numbers, so change both together.
-
-Why this is sustainable: object storage (Cloudflare R2) is about $0.015 per GB-month with no
-egress fee, so a completely full Pro account costs ~$1.50 a month to hold and a full Plus
-account ~$0.15, against $6.67 and $2.50 of revenue. A free account at its limit costs
-~$0.0015. The payment processor takes roughly 4% + $0.40 per charge, which hurts the monthly
-price most and is why yearly is discounted. For comparison (late 2026): Bear $29.99/yr,
-Obsidian Sync $4/mo billed yearly, Notesnook Pro $69.99/yr for 10 GB, Standard Notes
-~$90-120/yr. Plus undercuts the 10 GB end and Pro is far cheaper per GB than any of them.
-
-Over the limit, an account can still read, export and delete everything; it just can't add
-more until it upgrades or frees space.
-
-**Billing (Polar).** Polar's hosted checkout and customer portal take the payment and handle
-card, plan changes and cancelling, so no card detail touches this app. The API starts a checkout
-(`POST /api/billing/checkout {plan, interval}`), opens the portal (`POST /api/billing/portal`),
-reports plans and the current subscription (`GET /api/billing`), and listens to Polar at
-`POST /api/billing/webhook`, which moves the user between rows of `plans`. A user's id is sent as
-Polar's external customer id and as checkout metadata, which is how a webhook finds the account.
-The webhook verifies the Standard Webhooks signature (either secret form Polar uses; deliveries
-more than five minutes off are refused), applies only the newest event, keeps the paid plan while
-a payment is `past_due` or a cancellation is waiting for the period to end, and returns to `free`
-when the subscription is revoked or unpaid. Billing is off until the token is set:
-
-| Setting | |
-| --- | --- |
-| `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET` | Both or neither. An organization access token with checkouts and customer sessions scopes; the webhook endpoint (`/api/billing/webhook`) should send the `subscription.*` events |
-| `POLAR_PRODUCT_PLUS_MONTHLY`, `…_PLUS_YEARLY`, `…_PRO_MONTHLY`, `…_PRO_YEARLY` | Polar product ids, one per plan and interval; required once Polar is on. Prices must match the `plans` table |
-| `POLAR_SERVER` | `production` (default) or `sandbox`, Polar's isolated test environment with its own tokens |
-
-Run against Polar's sandbox: checkout with a test card, a declined card, the portal, cancelling,
-changing plan, and deleting an account while subscribed (it revokes the subscription first and
-refuses to delete if Polar won't). Not testable there: a renewal that fails months later. The
-token needs `checkouts:write`, `customer_sessions:write` and `subscriptions:write`.
-
-**Leaving a plan.** Changing plan and cancelling happen in the app (`POST /api/billing/change`,
-`/cancel`, `/resume`), and the server refuses a smaller plan, or cancelling to free, while the
-user stores more than that plan holds (`409 over_plan_limit`). The page says how much to free, and
-the user exports and deletes themselves; the server never deletes anyone's notes. The checks
-can't cover Polar's own portal (its cancel button), or a payment that fails and ends the
-subscription. In both cases the user simply lands over the limit, and the account stays
-readable: reading, exporting and deleting always work, only adding more is refused.
-
-**Account page.** Plan and storage with upgrade, change plan and manage billing; change
-password; make a new recovery key; delete account (asks for the password and the word
-`delete`, ends any subscription, then removes the account and its records through the foreign
-keys). The footer storage meter opens it, and an out-of-storage save error links to it.
+**Account page.** Plan and storage; change password; make a new recovery key; delete the account
+(asks for the password and the word `delete`; the account service ends any subscription, then
+asks every prefill app to delete what that person stored). The footer storage meter opens it,
+and an out-of-storage save error links to it.
 
 **Import and export.** `Import markdown files…` in the command palette makes a page per
 `.md`, `.markdown` or `.txt` file (up to 5 MB each), using a leading `# heading` as the title.
@@ -305,9 +231,6 @@ a contact line.
 newest 14; `deploy/restore-check.sh` restores one into a throwaway database and counts what
 came back, without touching the live data. Run the first daily from cron, copy the folder off
 the machine, and run the second now and then.
-
-Not built yet: changing the email address, two-factor sign-in, and a list of signed-in
-devices to sign out one by one.
 
 ## Waitlist API (no longer used by the landing page)
 
@@ -342,13 +265,14 @@ before the first deploy. Notes brings no Caddy or Postgres of its own:
   `/api/*` to `notes-api`, `/bugs/*` to Bugsink's ingest, the landing page's own files
   (`/landing-assets/*`, `/demo/*`) and `/` for people without a session cookie to `notes-web`,
   and everything else to `notes-app`. The site block is in `deploy/shared-caddy.Caddyfile`.
-- Accounts and the waitlist are stored in schema `prefill_notes` of the shared Postgres.
+- Notes, files and the waitlist are stored in schema `prefill_notes` of the shared Postgres.
+- Sign-in, plans and billing are the shared account service, `accounts-api`
+  ([prefill-accounts](https://github.com/sahil0x01/prefill-accounts)), on the same network.
+  The shared Caddy sends `/api/auth/*`, `/api/account/*` and `/api/billing/*` to it.
 
 On the server, `/opt/prefill-notes/.env` (mode 600) holds
-`DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill` and
-`AUTH_SECRET` (`openssl rand -base64 32`), `APP_URL=https://notes.prefill.here`,
-`RESEND_API_KEY` and `MAIL_FROM` (the sending domain verified in Resend). The API refuses to
-start without a way to send mail. Add the `POLAR_*` settings above to turn on paid plans.
+`DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill` and `INTERNAL_TOKEN`
+(the same value as the account service's). Deploy prefill-accounts first.
 
 ```bash
 cd /opt/prefill-notes && git pull --ff-only

@@ -5,11 +5,19 @@
 # API are same-origin:
 #   /                      the landing page for visitors without a session, the app for people signed in
 #   /landing-assets/*      the landing page's files (its images and video are under /demo/*)
-#   /api/*                 the API
+#   /api/auth/*, /api/account/*, /api/billing/*
+#                          the shared prefill account service (prefill-accounts: sign-in, plan, billing)
+#   /api/*                 the Notes API
 #   /bugs/*                error reports sent from the browser and the API (Bugsink), prefix removed
 #   anything else          the app: /login, /signup, /verify, /terms, its /assets/*
 notes.prefill.here {
 	encode zstd gzip
+
+	# Sign-in, the account and billing are the shared prefill account, one for every prefill app.
+	@accounts path /api/auth/* /api/account/* /api/billing/*
+	handle @accounts {
+		reverse_proxy accounts-api:8090
+	}
 
 	handle /api/* {
 		reverse_proxy notes-api:8080
@@ -31,7 +39,7 @@ notes.prefill.here {
 	# Visitors without a session cookie see the landing page at "/"; signed-in people see the app.
 	@visitor {
 		path /
-		not header_regexp Cookie (^|;\s*)session=
+		not header_regexp Cookie (^|;\s*)(prefill_session|session)=
 	}
 	handle @visitor {
 		header Vary Cookie
