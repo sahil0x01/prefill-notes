@@ -17,6 +17,7 @@ export function App() {
         <Tour />
         <Screens />
         <YouVsServer />
+        <PartOfPrefill />
         <Pricing />
         <Hosting />
         <Faq />
@@ -76,8 +77,11 @@ function Frame({ children, bar = true }: { children: ReactNode; bar?: boolean })
 
 /** The app is on the same host as this page (/login, /signup, ...); in development it is a separate server. */
 const APP_URL = (import.meta.env.VITE_APP_URL as string | undefined) ?? (import.meta.env.DEV ? "http://localhost:5181" : "");
-const SIGNUP_URL = `${APP_URL}/signup`;
-const LOGIN_URL = `${APP_URL}/login`;
+/** Sign-in, sign-up and billing live in the shared prefill account, not in Notes. */
+const ACCOUNT_URL = (import.meta.env.VITE_ACCOUNT_URL as string | undefined) ?? (import.meta.env.DEV ? APP_URL : "https://account.prefill.here");
+const SIGNUP_URL = `${ACCOUNT_URL}/signup?app=notes`;
+const LOGIN_URL = `${ACCOUNT_URL}/login?app=notes`;
+const HOME_URL = "https://prefill.here";
 
 /** The main action: a solid pixel button. */
 function GetStarted({ children = "Get started for free", tone = "light", className = "" }: { children?: ReactNode; tone?: "light" | "dark"; className?: string }) {
@@ -94,7 +98,7 @@ function GetStarted({ children = "Get started for free", tone = "light", classNa
 function SignIn({ tone = "light" }: { tone?: "light" | "dark" }) {
   return (
     <a href={LOGIN_URL} className={`text-[14px] font-medium underline decoration-2 underline-offset-4 ${tone === "dark" ? "decoration-paper/30 hover:decoration-paper" : "decoration-hair hover:decoration-ink"}`}>
-      Sign in
+      Sign in with prefill
     </a>
   );
 }
@@ -113,10 +117,15 @@ function GitHubIcon({ size = 18 }: { size?: number }) {
 
 function Logo() {
   return (
-    <a href="#" className="flex items-center gap-2" aria-label="prefill home">
-      <img src="/favicon.svg" alt="" width={20} height={20} className="[image-rendering:pixelated]" />
-      <span className="text-[16px] font-semibold tracking-tight">prefill</span>
-    </a>
+    <span className="flex items-center gap-2">
+      <a href={HOME_URL} className="flex items-center gap-2" aria-label="prefill home">
+        <img src="/favicon.svg" alt="" width={20} height={20} className="[image-rendering:pixelated]" />
+        <span className="text-[16px] font-semibold tracking-tight">prefill</span>
+      </a>
+      <a href="#" className="text-[16px] font-semibold tracking-tight text-muted transition-colors duration-100 hover:text-ink">
+        Notes
+      </a>
+    </span>
   );
 }
 
@@ -126,7 +135,7 @@ function Header() {
       <Container className="flex h-14 items-center justify-between gap-6">
         <Logo />
         <div className="flex items-center gap-6">
-          <nav aria-label="Sections" className="hidden items-center gap-6 sm:flex">
+          <nav aria-label="Sections" className="hidden items-center gap-6 md:flex">
             <a href="#pricing" className="text-[13px] text-muted transition-colors duration-100 hover:text-ink">
               Pricing
             </a>
@@ -208,7 +217,7 @@ function Hero() {
             <GetStarted />
             <SignIn />
           </div>
-          <p className="mt-4 text-[13px] text-muted">Free up to 100 MB. No card needed.</p>
+          <p className="mt-4 max-w-[420px] text-[13px] text-muted">Free up to 100 MB. Uses your prefill account, so Journal and Tasks open with it too.</p>
         </div>
         <div className="mx-auto mt-14 max-w-[1080px] sm:mt-20">
           <Frame>
@@ -375,6 +384,46 @@ function YouVsServer() {
 
 /* ── hosting ─────────────────────────────────────────────────────── */
 
+/* ── part of prefill ─────────────────────────────────────────────── */
+
+const SUITE: { name: string; host: string; tag: string; here?: boolean }[] = [
+  { name: "Notes", host: "notes.prefill.here", tag: "You're here", here: true },
+  { name: "Journal", host: "journal.prefill.here", tag: "Soon" },
+  { name: "Tasks", host: "tasks.prefill.here", tag: "Soon" },
+];
+
+function PartOfPrefill() {
+  return (
+    <section id="prefill" className="border-b border-hair py-20 sm:py-28">
+      <Container className="grid gap-10 lg:grid-cols-[1fr_1.4fr] lg:gap-16">
+        <div className="reveal">
+          <H2>Part of prefill</H2>
+          <p className="mt-3 max-w-[440px] text-[16px] leading-[1.6] text-muted">
+            Your prefill account opens every prefill app. One password, one key, and the same lock on everything.
+          </p>
+          <a
+            href={HOME_URL}
+            className="mt-6 inline-block text-[14px] font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink"
+          >
+            See all prefill apps
+          </a>
+        </div>
+        <ul className="reveal grid gap-4 sm:grid-cols-3">
+          {SUITE.map((app) => (
+            <li key={app.name} className={`notch flex p-[1px] ${app.here ? "bg-ink" : "bg-hair"}`}>
+              <div className={`notch flex w-full flex-col gap-1 p-5 ${app.here ? "bg-paper" : "bg-side"}`}>
+                <span className={`font-mono text-[11px] tracking-[0.06em] uppercase ${app.here ? "text-ink" : "text-muted"}`}>{app.tag}</span>
+                <span className={`mt-3 text-[20px] font-semibold tracking-[-0.02em] ${app.here ? "" : "text-muted"}`}>{app.name}</span>
+                <span className="font-mono text-[12px] text-muted">{app.host}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </Container>
+    </section>
+  );
+}
+
 /* ── pricing ─────────────────────────────────────────────────────── */
 
 type Tier = {
@@ -423,9 +472,9 @@ function Pricing() {
       <Container>
         <div className="reveal flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <H2>Pricing</H2>
+            <H2>One plan for every prefill app</H2>
             <p className="mt-3 max-w-[480px] text-[16px] leading-[1.6] text-muted">
-              Every plan has every feature. You only pay for more storage.
+              Every plan has every feature and covers Notes, Journal and Tasks, with storage shared between them. You manage it in your prefill account.
             </p>
           </div>
           <div role="group" aria-label="Billing period" className="notch-sm flex self-start bg-hair p-[1px] sm:self-auto">
@@ -503,9 +552,11 @@ function Hosting() {
 /* ── faq ─────────────────────────────────────────────────────────── */
 
 const FAQ: [string, string][] = [
-  ["Can you read my notes?", "No. The key is made from your password in your browser and never sent to us."],
+  ["Can you read my notes?", "No. Your prefill password makes the key in your browser, and it is never sent to us. That holds for every prefill app."],
+  ["Do I need a separate account for each app?", "No. One prefill account works in Notes, Journal and every app that comes next."],
+  ["If I already use Journal, can I use it for Notes?", "Yes. Sign in with the same prefill account. Your notebooks start empty and are encrypted with your key."],
   ["What if I forget my password?", "Use the recovery key you get at signup. Lose both and the notes can't be decrypted."],
-  ["What does it cost?", "Hosted Notes is free for up to 100 MB, with every feature included. Plus is $3 a month for 10 GB and Pro is $8 a month for 100 GB, or two months free if you pay yearly. Self-hosting is free with no limit."],
+  ["What does it cost?", "Hosted prefill is free for up to 100 MB, with every feature included. Plus is $3 a month for 10 GB and Pro is $8 a month for 100 GB, or two months free if you pay yearly. One plan covers every prefill app, and you manage it in your prefill account. Self-hosting is free with no limit."],
   ["Can I share a notebook?", "Not in the first version."],
   ["Is it open?", "Yes. Make a free account and start writing; there is no waitlist."],
 ];
@@ -542,7 +593,7 @@ function Join() {
     <section id="join" className="bg-ink py-20 text-paper sm:py-28">
       <Container className="flex flex-col items-center text-center">
         <H2>Start writing in private</H2>
-        <p className="mt-3 text-[16px] text-paper/60">A free account takes a minute. Your password never leaves your browser.</p>
+        <p className="mt-3 text-[16px] text-paper/60">A free prefill account takes a minute. Your password never leaves your browser.</p>
         <div className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-4">
           <GetStarted tone="dark" />
           <SignIn tone="dark" />
@@ -557,7 +608,13 @@ function Footer() {
     <footer className="py-10">
       <Container className="flex flex-col gap-3 text-[13px] text-muted sm:flex-row sm:items-center sm:justify-between">
         <Logo />
-        <div className="flex items-center gap-5">
+        <nav aria-label="prefill apps" className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <a href="#" className="text-ink">Notes</a>
+          <span>Journal</span>
+          <span>Tasks</span>
+          <a href={HOME_URL} className="transition-colors duration-100 hover:text-ink">All apps</a>
+        </nav>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
           <a href={REPO_URL} target="_blank" rel="noreferrer" className="flex items-center gap-2 transition-colors duration-100 hover:text-ink">
             <GitHubIcon size={15} />
             Source on GitHub
