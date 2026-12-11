@@ -13,7 +13,10 @@ function Notice({ children }: { children: ReactNode }) {
 }
 
 /** Password and recovery key. Both ask for the current password again. */
-export function Security({ me, onBack, onChanged, onSignedOut }: { me: Me; onBack: () => void; onChanged: (me: Me) => void; onSignedOut: () => void }) {
+export function Security({ me, section, onBack, onChanged, onSignedOut }: { me: Me; /** Scroll to this part: password, recovery, plan, email, devices, delete. */ section?: string; onBack: () => void; onChanged: (me: Me) => void; onSignedOut: () => void }) {
+  useEffect(() => {
+    if (section) document.getElementById(section)?.scrollIntoView({ block: "start" });
+  }, [section]);
   return (
     <div className="enter-fade min-h-dvh">
       <header className="border-b border-hair">
@@ -78,7 +81,7 @@ function ChangePassword({ me, onChanged }: { me: Me; onChanged: (me: Me) => void
   return (
     <Card>
       <form onSubmit={submit} className="flex flex-col gap-4 p-6">
-        <h2 className="text-[17px] font-semibold">Change password</h2>
+        <h2 id="password" className="scroll-mt-6 text-[17px] font-semibold">Change password</h2>
         <p className="text-[13.5px] leading-[1.55] text-muted">Your notes aren't re-encrypted, and your recovery key keeps working. Other devices are logged out.</p>
         <input type="text" name="email" autoComplete="username" value={me.user.email} readOnly hidden />
         <Field label="Current password" type="password" name="current-password" autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
@@ -156,7 +159,7 @@ function RecoveryKey({ me, onChanged }: { me: Me; onChanged: (me: Me) => void })
   return (
     <Card>
       <form onSubmit={make} className="flex flex-col gap-4 p-6">
-        <h2 className="text-[17px] font-semibold">Recovery key</h2>
+        <h2 id="recovery" className="scroll-mt-6 text-[17px] font-semibold">Recovery key</h2>
         {me.user.recovery_key_set ? (
           <p className="text-[13.5px] leading-[1.55] text-muted">Lost your recovery key, or think someone saw it? Make a new one. The old one stops working.</p>
         ) : (
@@ -234,7 +237,7 @@ function PlanCard({ me, onChanged, onBack }: { me: Me; onChanged: (me: Me) => vo
   return (
     <Card>
       <div className="flex flex-col gap-4 p-6">
-        <h2 className="text-[17px] font-semibold">Plan and storage</h2>
+        <h2 id="plan" className="scroll-mt-6 text-[17px] font-semibold">Plan and storage</h2>
         <p className="text-[14px]">
           <span className="font-medium">{me.plan.name}</span> · {formatBytes(used)} of {formatBytes(limit)} used
         </p>
@@ -365,7 +368,7 @@ function DeleteAccount({ me }: { me: Me }) {
   return (
     <Card>
       <form onSubmit={submit} className="flex flex-col gap-4 p-6">
-        <h2 className="text-[17px] font-semibold">Delete account</h2>
+        <h2 id="delete" className="scroll-mt-6 text-[17px] font-semibold">Delete account</h2>
         <p className="text-[13.5px] leading-[1.55] text-muted">
           This deletes your account and every page on our server, and ends a paid plan. It can't be undone. Export your notes first if you want a copy.
         </p>
@@ -417,7 +420,7 @@ function ChangeEmail({ me }: { me: Me }) {
   return (
     <Card>
       <form onSubmit={submit} className="flex flex-col gap-4 p-6">
-        <h2 className="text-[17px] font-semibold">Email address</h2>
+        <h2 id="email" className="scroll-mt-6 text-[17px] font-semibold">Email address</h2>
         <p className="text-[13.5px] leading-[1.55] text-muted">
           Now <span className="text-ink">{me.user.email}</span>. We email a link to the new address, and nothing changes until you open it. Your notes and password stay as they are.
         </p>
@@ -467,7 +470,7 @@ function Devices({ onSignedOut }: { onSignedOut: () => void }) {
   return (
     <Card>
       <div className="flex flex-col gap-4 p-6">
-        <h2 className="text-[17px] font-semibold">Signed-in devices</h2>
+        <h2 id="devices" className="scroll-mt-6 text-[17px] font-semibold">Signed-in devices</h2>
         <p className="text-[13.5px] leading-[1.55] text-muted">Where you are logged in. Signing a device out ends its session; it needs your password to get back in.</p>
         {list === null && !error && <p className="text-[13.5px] text-muted">Loading…</p>}
         <ul className="flex flex-col gap-2">

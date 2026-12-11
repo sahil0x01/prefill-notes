@@ -215,7 +215,11 @@ pub async fn reap_pending(db: &PgPool, store: &ObjectStore) -> anyhow::Result<u6
     .await?;
     let mut n = 0;
     for (user, id) in stale {
-        store.delete(&key(user, id)).await?;
+        // One object that won't go must not hold up the rest; it is tried again next time.
+        if let Err(e) = store.delete(&key(user, id)).await {
+            tracing::warn!(error = %e, "could not remove an unfinished upload, will retry");
+            continue;
+        }
         if release(db, user, id).await.is_ok() {
             n += 1;
         }

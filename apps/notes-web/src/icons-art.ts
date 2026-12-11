@@ -123,6 +123,12 @@ const ART = {
   shield: draw((c) => {
     c.h(3, 2, 10), c.v(3, 2, 7), c.v(12, 2, 7), c.line(3, 8, 8, 14), c.line(12, 8, 8, 14);
   }),
+  // a cog: a ring with a hub, and a tooth at each of the eight points
+  settings: draw((c) => {
+    c.ring(8, 8, 4.6), c.ring(8, 8, 1.8);
+    c.v(7, 1, 2), c.v(8, 1, 2), c.v(7, 13, 2), c.v(8, 13, 2), c.h(1, 7, 2), c.h(1, 8, 2), c.h(13, 7, 2), c.h(13, 8, 2);
+    c.set(3, 3), c.set(12, 3), c.set(3, 12), c.set(12, 12), c.set(2, 2), c.set(13, 2), c.set(2, 13), c.set(13, 13);
+  }),
   logout: draw((c) => {
     c.v(2, 2, 12), c.h(2, 2, 6), c.h(2, 13, 6), c.h(6, 8, 8), c.line(10, 5, 13, 8), c.line(10, 11, 13, 8);
   }),

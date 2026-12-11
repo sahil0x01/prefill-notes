@@ -90,7 +90,8 @@ export function Shell({
 }: {
   me: Me;
   onLogout: () => void;
-  onOpenSecurity: () => void;
+  /** Open the account screen, optionally scrolled to one part of it. */
+  onOpenSecurity: (section?: string) => void;
   onUsage: (bytes: number) => void;
 }) {
   const notes = useNotes(onUsage);
@@ -278,6 +279,24 @@ export function Shell({
     return () => removeEventListener("keydown", onKey);
   });
 
+  /** The settings menu: everything about the account in one place, from a button in the sidebar or the status bar. */
+  const openSettings = (e: React.MouseEvent<HTMLElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    cm.at(r.left, r.top, [
+      { label: me.user.email, icon: "user", disabled: true, onSelect: () => {} },
+      "sep",
+      { label: "Account and security", icon: "shield", onSelect: () => onOpenSecurity() },
+      { label: "Plan and storage", icon: "disk", hint: `${formatBytes(plan.storage_used_bytes)} of ${formatBytes(plan.storage_limit_bytes)}`, onSelect: () => onOpenSecurity("plan") },
+      { label: "Signed-in devices", icon: "lock", onSelect: () => onOpenSecurity("devices") },
+      { label: me.user.recovery_key_set ? "Recovery key" : "Make a recovery key", icon: "key", onSelect: () => onOpenSecurity("recovery") },
+      "sep",
+      ...THEMES.map((t) => ({ label: `Theme: ${t.label}`, icon: "palette" as IconName, checked: t.id === theme, onSelect: () => setTheme(t.id) })),
+      "sep",
+      { label: "Export everything as markdown", icon: "download", onSelect: exportAll },
+      { label: "Log out", icon: "logout", onSelect: logout },
+    ]);
+  };
+
   const commands: Command[] = [
     { id: "new-page", label: "New page", icon: "file-plus", hint: "Alt N", run: newPage },
     { id: "new-drawing", label: "New drawing", icon: "canvas", hint: "Alt D", run: newCanvas },
@@ -299,7 +318,7 @@ export function Shell({
     { id: "import", label: "Import PDFs and markdown files…", icon: "archive", run: () => importInput.current?.click() },
     { id: "export-all", label: "Export everything as markdown", icon: "download", run: exportAll },
     ...THEMES.map((t) => ({ id: `theme-${t.id}`, label: `Theme: ${t.label}`, icon: "palette" as IconName, run: () => setTheme(t.id) })),
-    { id: "security", label: "Account, plan and security", icon: "shield", run: onOpenSecurity },
+    { id: "security", label: "Account, plan and security", icon: "settings", run: () => onOpenSecurity() },
     { id: "logout", label: "Log out", icon: "logout" as IconName, run: logout },
   ];
 
@@ -331,7 +350,7 @@ export function Shell({
         <div className={`sidebar-shell relative flex flex-col md:shrink-0 ${sidebar.open ? "md:w-[var(--sb)]" : "max-md:hidden md:w-0"}`}>
           <div className="flex min-h-0 flex-1 flex-col md:overflow-hidden">
             <div data-open={sidebar.open} className="sidebar-slide flex min-h-0 flex-1 flex-col md:w-[var(--sb)] md:shrink-0">
-              <Sidebar onDropFiles={(f, folder) => void importFiles(f, folder ?? "")} notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} reveal={reveal} onCollapse={toggleSidebar} newFolder={paletteNew} />
+              <Sidebar onSettings={openSettings} onDropFiles={(f, folder) => void importFiles(f, folder ?? "")} notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} reveal={reveal} onCollapse={toggleSidebar} newFolder={paletteNew} />
             </div>
           </div>
           <div className={`absolute inset-y-0 right-0 z-30 hidden ${sidebar.open ? "md:block" : ""}`}>
@@ -366,7 +385,7 @@ export function Shell({
           <span className="sr-only">{saveText}</span>
         </span>
         {notes.save.kind === "error" && <span className="flex items-center px-2.5 text-ink">{notes.save.message}</span>}
-        {notes.save.kind === "error" && plan.storage_used_bytes >= plan.storage_limit_bytes && <Cell icon="disk" strong label="Out of storage: see plans" onClick={onOpenSecurity} />}
+        {notes.save.kind === "error" && plan.storage_used_bytes >= plan.storage_limit_bytes && <Cell icon="disk" strong label="Out of storage: see plans" onClick={() => onOpenSecurity("plan")} />}
 
         {page ? (
           <>
@@ -396,11 +415,11 @@ export function Shell({
 
         <span className="!shrink min-w-0 flex-1" />
 
-        {!me.user.recovery_key_set && <Cell icon="key" strong label="You have no recovery key. If you forget your password your notes are lost. Make one." onClick={onOpenSecurity} />}
+        {!me.user.recovery_key_set && <Cell icon="key" strong label="You have no recovery key. If you forget your password your notes are lost. Make one." onClick={() => onOpenSecurity("recovery")} />}
         <Cell icon="archive" label="Export everything as one markdown file" onClick={exportAll} />
         <button
           type="button"
-          onClick={onOpenSecurity}
+          onClick={() => onOpenSecurity("plan")}
           className={`flex items-center gap-2 px-2.5 hover:bg-hair/60 ${plan.storage_used_bytes / plan.storage_limit_bytes >= 0.9 ? "font-semibold text-ink" : "text-muted"}`}
           title={`${plan.name} plan: ${formatBytes(plan.storage_used_bytes)} of ${formatBytes(plan.storage_limit_bytes)}. Open plan and storage.`}
         >
@@ -421,7 +440,7 @@ export function Shell({
         <Readout icon="user" label={me.user.email} className="hidden max-w-[28ch] xl:flex">
           <span className="truncate">{me.user.email}</span>
         </Readout>
-        <Cell icon="shield" label="Security" onClick={onOpenSecurity} />
+        <Cell icon="settings" label="Settings" onClick={openSettings} />
         <Cell icon="logout" label="Log out" onClick={logout} />
       </footer>
       {cm.menu}

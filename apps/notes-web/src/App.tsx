@@ -38,6 +38,7 @@ function Main() {
   // Coming back from the payment page: show the account, and wait a moment for the plan to change.
   const returned = new URLSearchParams(location.search).get("billing");
   const [view, setView] = useState<"home" | "security">(returned ? "security" : "home");
+  const [section, setSection] = useState<string | undefined>(returned ? "plan" : undefined);
 
   useEffect(() => {
     const onPop = () => setPage(pageFromPath());
@@ -128,13 +129,13 @@ function Main() {
     case "ready": {
       const { me } = state;
       if (me.user.email_verified && view === "security") {
-        return <Security me={me} onBack={() => setView("home")} onChanged={(latest) => setState({ kind: "ready", me: latest })} onSignedOut={logout} />;
+        return <Security me={me} section={section} onBack={() => setView("home")} onChanged={(latest) => setState({ kind: "ready", me: latest })} onSignedOut={logout} />;
       }
       return me.user.email_verified ? (
         <Shell
           me={me}
           onLogout={logout}
-          onOpenSecurity={() => setView("security")}
+          onOpenSecurity={(to) => (setSection(to), setView("security"))}
           onUsage={(bytes) =>
             setState((s) => (s.kind === "ready" ? { kind: "ready", me: { ...s.me, plan: { ...s.me.plan, storage_used_bytes: bytes } } } : s))
           }

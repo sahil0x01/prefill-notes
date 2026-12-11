@@ -76,8 +76,11 @@ export function Sidebar({
   onCollapse,
   newFolder = 0,
   onDropFiles,
+  onSettings,
 }: {
   notes: Notes;
+  /** Open the settings menu from the button at the bottom. */
+  onSettings?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   activeId: string | null;
   onOpen: (id: string) => void;
   onOpenSide: (id: string) => void;
@@ -424,6 +427,12 @@ export function Sidebar({
             </div>
           )}
         </nav>
+      {onSettings && (
+        <button type="button" onClick={onSettings} className="flex h-9 shrink-0 items-center gap-2.5 border-t border-hair px-4 text-[13px] text-muted hover:bg-hair/60 hover:text-ink">
+          <Icon name="settings" />
+          Settings
+        </button>
+      )}
       {cm.menu}
     </aside>
   );
