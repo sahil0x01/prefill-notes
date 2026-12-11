@@ -6,6 +6,10 @@ import { Placeholder } from "@tiptap/extensions";
 import { useEffect, useRef } from "react";
 import { SlashCommand } from "./slash";
 import { DrawingEmbed, DrawingsCtx, type DrawingsApi } from "./drawing";
+import { Backlinks } from "./Backlinks";
+import { DropFiles, FileEmbed, PageLink, PageLinkPicker } from "./embeds";
+import { formatBytes } from "../format";
+import { MAX_FILE_BYTES } from "../notes/files";
 import type { Entry, Page } from "../notes/types";
 
 function setLink(e: TipTap) {
@@ -16,7 +20,7 @@ function setLink(e: TipTap) {
   else e.chain().focus().extendMarkRange("link").setLink({ href: url.trim() }).run();
 }
 
-export type EditorDrawings = DrawingsApi & { create: () => string };
+export type EditorDrawings = DrawingsApi & { create: () => string; createPage: (title: string) => string };
 
 export function Editor({ page, onChange, drawings }: { page: Entry<Page>; onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void; drawings: EditorDrawings }) {
   const title = useRef<HTMLInputElement>(null);
@@ -38,6 +42,14 @@ export function Editor({ page, onChange, drawings }: { page: Entry<Page>; onChan
       TaskItem.configure({ nested: true }),
       Placeholder.configure({ placeholder: "Write, or press / for commands" }),
       DrawingEmbed,
+      FileEmbed,
+      PageLink,
+      DropFiles.configure({ add: (f) => drawingsRef.current.addFile(f), tooBig: (n) => alert(`${n === 1 ? "That file is" : "Those files are"} empty or over ${formatBytes(MAX_FILE_BYTES)}.`) }),
+      PageLinkPicker.configure({
+        pages: () => [...drawingsRef.current.pages.values()],
+        self: () => page.id,
+        create: (title) => drawingsRef.current.createPage(title),
+      }),
       SlashCommand.configure({
         drawings: {
           list: () =>
@@ -109,6 +121,7 @@ export function Editor({ page, onChange, drawings }: { page: Entry<Page>; onChan
       />
 
       <EditorContent editor={editor} className="mt-5 min-h-[60dvh]" />
+      <Backlinks id={page.id} pages={drawings.pages} open={drawings.open} />
     </article>
     </DrawingsCtx.Provider>
   );

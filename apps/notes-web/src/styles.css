@@ -373,3 +373,7 @@ html.resizing-horizontal, html.resizing-horizontal * { cursor: row-resize !impor
 .drawing-embed svg [stroke="#fff"] {
   stroke: var(--color-paper);
 }
+
+/* A link to another page inside text */
+.page-link { color: inherit; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; cursor: pointer; }
+.page-link:hover { background: var(--color-ink); color: var(--color-paper); text-decoration: none; }

@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { Icon, type IconName } from "../icons";
 import { TYPE_PAGE, TYPE_TAB, dragHas, dragging } from "../notes/dnd";
 import { pathOf, type Folder } from "../notes/tree";
-import type { Entry, Page, Picture } from "../notes/types";
+import type { Entry, FileRec, Page, Picture } from "../notes/types";
 import { MAX_GROUPS, leafCount, type Action, type Edge, type Leaf, type Workspace } from "../notes/workspace";
 import { Editor } from "./Editor";
 import { Canvas } from "./Canvas";
-import { isCanvas } from "../notes/page";
+const PdfReader = lazy(() => import("./PdfReader").then((m) => ({ default: m.PdfReader })));
+import { isCanvas, isPdfPage } from "../notes/page";
 
 export type GroupCtx = {
   ws: Workspace;
@@ -19,8 +20,15 @@ export type GroupCtx = {
   onNewCanvas: () => void;
   /** A drawing made from inside a text page: created, not opened. */
   createDrawing: () => string;
+  /** A page made by a [[link]] to something that doesn't exist yet. */
+  createPage: (title: string) => string;
+  /** Files dropped on an empty pane or a PDF: PDFs and text files become pages. */
+  onImportFiles: (files: File[]) => void;
   images: Map<string, Entry<Picture>>;
   saveImage: (dataUrl: string) => string;
+  files: Map<string, Entry<FileRec>>;
+  saveFile: (f: File) => Promise<string | null>;
+  onOpenPdf: (fileId: string) => void;
   onReveal: (page: string) => void;
   onExport: (page: Entry<Page>) => void;
   sidebarOpen: boolean;
@@ -343,6 +351,12 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
 
       <div
         className="relative min-h-0 flex-1"
+        onDragOver={(e) => (!active || isPdfPage(active.data)) && dragHas(e, "Files") && e.preventDefault()}
+        onDrop={(e) => {
+          if ((active && !isPdfPage(active.data)) || !e.dataTransfer.files.length) return;
+          e.preventDefault();
+          ctx.onImportFiles(Array.from(e.dataTransfer.files));
+        }}
         onDragOverCapture={overBody}
         onDropCapture={dropOnBody}
         onDragLeave={(e) => {
@@ -351,10 +365,14 @@ export function Group({ leaf, index, ctx }: { leaf: Leaf; index: number; ctx: Gr
       >
         <div className="h-full overflow-y-auto">
           {active ? (
-            isCanvas(active.data) ? (
-              <Canvas key={`${leaf.id}:${active.id}`} page={active} images={ctx.images} saveImage={ctx.saveImage} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+            isPdfPage(active.data) ? (
+              <Suspense fallback={<div className="grid h-full min-h-[40dvh] place-items-center font-mono text-[12px] text-muted">Opening the reader…</div>}>
+                <PdfReader key={`${leaf.id}:${active.id}`} page={active} files={ctx.files} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+              </Suspense>
+            ) : isCanvas(active.data) ? (
+              <Canvas key={`${leaf.id}:${active.id}`} page={active} images={ctx.images} saveImage={ctx.saveImage} files={ctx.files} saveFile={ctx.saveFile} onOpenPdf={ctx.onOpenPdf} onChange={(patch) => ctx.onEdit(active.id, patch)} />
             ) : (
-              <Editor key={`${leaf.id}:${active.id}`} page={active} drawings={{ pages: ctx.pages, images: ctx.images, open: (id) => dispatch({ type: "open", page: id }), create: ctx.createDrawing }} onChange={(patch) => ctx.onEdit(active.id, patch)} />
+              <Editor key={`${leaf.id}:${active.id}`} page={active} drawings={{ pages: ctx.pages, images: ctx.images, files: ctx.files, addFile: ctx.saveFile, openPdf: ctx.onOpenPdf, open: (id) => dispatch({ type: "open", page: id }), create: ctx.createDrawing, createPage: ctx.createPage }} onChange={(patch) => ctx.onEdit(active.id, patch)} />
             )
           ) : (
             <div className="grid h-full min-h-[40dvh] place-items-center text-muted">

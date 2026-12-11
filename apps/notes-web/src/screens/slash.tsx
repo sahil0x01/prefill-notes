@@ -5,7 +5,7 @@ import { Icon, type IconName } from "../icons";
 
 export type DrawingChoice = { id: string; title: string };
 export type DrawingSource = { list: () => DrawingChoice[]; create: () => string };
-type Cmd = { icon: IconName; title: string; keywords: string; hint?: string; run: (e: Editor, r: Range) => void };
+export type Cmd = { icon: IconName; title: string; keywords: string; hint?: string; run: (e: Editor, r: Range) => void };
 
 const line = (e: Editor, r: Range) => e.chain().focus().deleteRange(r);
 
@@ -95,6 +95,32 @@ function place(el: HTMLElement, rect: (() => DOMRect | null) | null | undefined)
   el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 268))}px`;
 }
 
+/** The popup list shared by `/` and `[[`. */
+export const renderList = () => {
+  let view: ReactRenderer<ListHandle, SuggestionProps<Cmd, Cmd>> | null = null;
+  const close = () => {
+    view?.element.remove();
+    view?.destroy();
+    view = null;
+  };
+  return {
+    onStart: (p: SuggestionProps<Cmd, Cmd>) => {
+      view = new ReactRenderer(List, { props: p, editor: p.editor });
+      document.body.appendChild(view.element);
+      requestAnimationFrame(() => view && place(view.element, p.clientRect));
+    },
+    onUpdate: (p: SuggestionProps<Cmd, Cmd>) => {
+      view?.updateProps(p);
+      requestAnimationFrame(() => view && place(view.element, p.clientRect));
+    },
+    onKeyDown: (p: SuggestionKeyDownProps) => {
+      if (p.event.key === "Escape") return close(), true;
+      return view?.ref?.onKeyDown(p) ?? false;
+    },
+    onExit: close,
+  };
+};
+
 export const SlashCommand = Extension.create<{ drawings: DrawingSource | null }>({
   name: "slashCommand",
   addOptions: () => ({ drawings: null }),
@@ -107,30 +133,7 @@ export const SlashCommand = Extension.create<{ drawings: DrawingSource | null }>
         allow: ({ state, range }) => !state.doc.resolve(range.from).parent.type.spec.code,
         items: ({ query }) => filter(query, this.options.drawings),
         command: ({ editor, range, props }) => props.run(editor, range),
-        render: () => {
-          let view: ReactRenderer<ListHandle, SuggestionProps<Cmd, Cmd>> | null = null;
-          const close = () => {
-            view?.element.remove();
-            view?.destroy();
-            view = null;
-          };
-          return {
-            onStart: (p) => {
-              view = new ReactRenderer(List, { props: p, editor: p.editor });
-              document.body.appendChild(view.element);
-              requestAnimationFrame(() => view && place(view.element, p.clientRect));
-            },
-            onUpdate: (p) => {
-              view?.updateProps(p);
-              requestAnimationFrame(() => view && place(view.element, p.clientRect));
-            },
-            onKeyDown: (p) => {
-              if (p.event.key === "Escape") return close(), true;
-              return view?.ref?.onKeyDown(p) ?? false;
-            },
-            onExit: close,
-          };
-        },
+        render: renderList,
       }),
     ];
   },

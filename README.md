@@ -146,6 +146,20 @@ size cap beyond the plan's storage; pictures nothing refers to are cleaned up af
 `/` in a text page to embed a drawing (saved as a `::drawing[id]` line); the embed is a live,
 theme-coloured preview that opens the drawing on click.
 
+**Files and PDFs.** Drop or paste any file into a text page (a `::file[id]` block: pictures, video
+and audio play in place; other files get a download card) or onto a drawing (a file card; double-click
+opens it). Each file is one more encrypted record, up to 25 MB, kept in Postgres like everything
+else; files nothing refers to are cleaned up after a day. A PDF opens in the built-in reader
+(`screens/PdfReader.tsx`, pdf.js, loaded on demand): drop one on the sidebar, a folder, an empty
+pane, or use the import menu. Select text to highlight it in five colours, draw with the pen, pin
+notes, erase, zoom, jump to a page, and list marks in the side panel. Marks are page fractions
+stored in the reader page's encrypted body, so they sync and export (as markdown) like any page.
+
+**Links and backlinks.** Type `[[` in a text page to link to another page (or make one); links show
+the page's current title (saved as `[[id|Title]]`, exported as `[[Title]]`). Each text page lists
+the pages that link to it or embed it under "Linked from". This is worked out in the browser from the
+decrypted pages; the server sees none of it.
+
 **Pixel icons.** Controls are icons, not words: 16x16 bitmaps with 1px strokes, drawn in
 `src/icons-art.ts` with a few line and box primitives so diagonals step like pixel art, and
 rendered crisp in the current text colour. Every one keeps a `title` and `aria-label`. Add

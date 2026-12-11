@@ -25,7 +25,9 @@ export type Pen = Common & { t: "pen"; id: string; pts: number[]; color?: string
 export type Arrow = Common & { t: "arrow"; id: string; a: End; b: End; label: string; dashed: boolean; head: boolean; straight?: boolean; color?: string; weight?: Weight };
 /** An image on the board. The pixels live in their own record (`blob`), so the drawing stays small. */
 export type Pic = Common & { t: "image"; id: string; x: number; y: number; w: number; h: number; blob: string };
-export type El = Box | Sticky | Label | Pen | Arrow | Pic;
+/** A file on the board (a PDF, a video, anything): a card that opens it. The bytes are their own record. */
+export type FileCard = Common & { t: "file"; id: string; x: number; y: number; w: number; h: number; blob: string; name: string; mime: string };
+export type El = Box | Sticky | Label | Pen | Arrow | Pic | FileCard;
 export type Doc = { v: 1; els: El[] };
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -86,13 +88,16 @@ export function parse(body: string): Doc {
       case "arrow":
         el = { t: "arrow", id, a: readEnd(v.a), b: readEnd(v.b), label: str(v.label), dashed: v.dashed === true, head: v.head !== false };
         break;
+      case "file":
+        if (typeof v.blob === "string" && v.blob) el = { t: "file", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 240), 120, 2000), h: clamp(num(v.h, 64), 48, 2000), blob: v.blob.slice(0, 64), name: str(v.name).slice(0, 200), mime: str(v.mime).slice(0, 100) };
+        break;
       case "image":
         if (typeof v.blob === "string" && v.blob) el = { t: "image", id, x: num(v.x), y: num(v.y), w: clamp(num(v.w, 200), 16, 50000), h: clamp(num(v.h, 150), 16, 50000), blob: v.blob.slice(0, 64) };
         break;
     }
     if (el) {
       const x = el as El & { color?: string; fill?: string; weight?: Weight; shape?: Shape; group?: string; locked?: boolean; straight?: boolean };
-      if (typeof v.color === "string" && HEX.test(v.color) && el.t !== "sticky" && el.t !== "image") x.color = v.color;
+      if (typeof v.color === "string" && HEX.test(v.color) && el.t !== "sticky" && el.t !== "image" && el.t !== "file") x.color = v.color;
       if (typeof v.fill === "string" && HEX.test(v.fill) && el.t === "box") x.fill = v.fill;
       if ((v.weight === 1 || v.weight === 4) && (el.t === "box" || el.t === "pen" || el.t === "arrow")) x.weight = v.weight;
       if ((v.shape === "ellipse" || v.shape === "diamond") && el.t === "box") x.shape = v.shape;
@@ -111,7 +116,7 @@ export const byId = (d: Doc, id: string | undefined): El | undefined => (id ? d.
 
 // ── geometry
 
-export const rectOf = (e: El): Rect | null => (e.t === "box" || e.t === "sticky" || e.t === "image" ? { x: e.x, y: e.y, w: e.w, h: e.h } : null);
+export const rectOf = (e: El): Rect | null => (e.t === "box" || e.t === "sticky" || e.t === "image" || e.t === "file" ? { x: e.x, y: e.y, w: e.w, h: e.h } : null);
 
 export function anchor(r: Rect, side: Side): Pt {
   switch (side) {
@@ -427,7 +432,7 @@ export function restyle(d: Doc, ids: Iterable<string>, patch: Record<string, unk
     const next: Record<string, unknown> = { ...e };
     for (const [k, v] of Object.entries(patch)) {
       const ok =
-        k === "locked" || k === "color" ? e.t !== "sticky" && e.t !== "image" || k === "locked"
+        k === "locked" || k === "color" ? e.t !== "sticky" && e.t !== "image" && e.t !== "file" || k === "locked"
         : k === "fill" || k === "shape" || k === "style" ? e.t === "box"
         : k === "weight" ? e.t === "box" || e.t === "pen" || e.t === "arrow"
         : k === "dashed" || k === "head" || k === "straight" ? e.t === "arrow"
@@ -498,6 +503,7 @@ export function textOf(d: Doc): string {
     if (e.t === "box") out.push(e.title, e.sub);
     else if (e.t === "sticky" || e.t === "text") out.push(e.text);
     else if (e.t === "arrow") out.push(e.label);
+    else if (e.t === "file") out.push(e.name);
   }
   return out.filter(Boolean).join("\n");
 }
@@ -571,6 +577,9 @@ export function toSvg(d: Doc, pad = 24, images: (blob: string) => string | undef
         const m = labelPoint(pts);
         parts.push(`<text x="${m.x}" y="${m.y + 4}" font-size="12" text-anchor="middle" font-family="ui-monospace, monospace" fill="#000" paint-order="stroke" stroke="#fff" stroke-width="8">${esc(e.label)}</text>`);
       }
+    } else if (e.t === "file") {
+      parts.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="#fff" stroke="#000" stroke-width="1.5"/>`);
+      parts.push(`<text x="${e.x + 14}" y="${e.y + e.h / 2 + 4}" font-size="13" font-family="ui-monospace, monospace" fill="#000">${esc(e.name.length > 30 ? e.name.slice(0, 29) + "…" : e.name)}</text>`);
     } else if (e.t === "image") {
       const src = images(e.blob);
       if (src && src.startsWith("data:image/")) parts.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" href="${esc(src)}"/>`);

@@ -6,7 +6,8 @@ import { Icon, type IconName } from "../icons";
 import { useNotes, type SaveState } from "../notes/store";
 import { download, fileName } from "../notes/text";
 import { MAX_IMPORT_BYTES, isImportable, parseImport } from "../notes/importer";
-import { exportOf, isCanvas, wordsIn } from "../notes/page";
+import { exportOf, isCanvas, isPdfPage, wordsIn } from "../notes/page";
+import { isPdf } from "../notes/files";
 import { childFolders, childPages, pathOf } from "../notes/tree";
 import type { Entry, Page } from "../notes/types";
 import { activePage, focusedLeaf, initialWorkspace, parseWorkspace, reduce } from "../notes/workspace";
@@ -155,6 +156,9 @@ export function Shell({
     download(`${fileName(p.data.title)}.${x.ext}`, x.text, x.mime);
   };
 
+  /** Open a stored PDF in the reader, making its page the first time. */
+  const openPdf = (file: string) => dispatch({ type: "open", page: notes.pdfPageFor(file, notes.files.get(file)?.data.name ?? "PDF") });
+
   /** Everything as one markdown file, in tree order. Built in the browser; nothing is uploaded. */
   function exportAll() {
     const out: string[] = [];
@@ -164,27 +168,33 @@ export function Shell({
         out.push(`${h} ${f.data.name}\n`);
         walk(f.id, depth + 1);
       }
-      for (const p of childPages(notes.pages, notes.notebooks, parent)) out.push(`${h} ${p.data.title || "Untitled"}\n\n${isCanvas(p.data) ? "(drawing)" : p.data.body}\n`);
+      for (const p of childPages(notes.pages, notes.notebooks, parent)) out.push(`${h} ${p.data.title || "Untitled"}\n\n${isCanvas(p.data) ? "(drawing)" : isPdfPage(p.data) ? exportOf(p.data).text : p.data.body}\n`);
     };
     walk(null, 0);
     download("prefill Notes export.md", out.join("\n"));
   }
 
-  /** Pick markdown or text files and make a page of each. Read here in the browser; nothing is uploaded unencrypted. */
-  async function importFiles(files: FileList | null) {
+  /** Pick or drop markdown, text or PDF files: each becomes a page (a PDF opens in the reader). Read here in the browser; the bytes are encrypted before they are saved. */
+  async function importFiles(files: FileList | File[] | null, folder = "") {
     if (!files?.length) return;
     let last: string | null = null;
     let skipped = 0;
     for (const f of Array.from(files)) {
+      if (isPdf(f)) {
+        const id = await notes.createPdfPage(f, folder);
+        if (id) last = id;
+        else skipped++;
+        continue;
+      }
       if (!isImportable(f.name) || f.size > MAX_IMPORT_BYTES) {
         skipped++;
         continue;
       }
       const { title, body } = parseImport(f.name, await f.text());
-      last = notes.createPage("", title, body);
+      last = notes.createPage(folder, title, body);
     }
     if (last) open(last);
-    if (skipped) alert(`${skipped} file${skipped === 1 ? " was" : "s were"} skipped. Import takes .md, .markdown and .txt files up to 5 MB.`);
+    if (skipped) alert(`${skipped} file${skipped === 1 ? " was" : "s were"} skipped. Import takes PDFs up to 25 MB, and .md, .markdown and .txt files up to 5 MB.`);
     if (importInput.current) importInput.current.value = "";
   }
 
@@ -271,7 +281,7 @@ export function Shell({
     { id: "next", label: "Next tab", icon: "chevron-right", hint: "Alt ]", run: () => dispatch({ type: "cycle", delta: 1 }) },
     { id: "prev", label: "Previous tab", icon: "chevron-right" as IconName, hint: "Alt [", run: () => dispatch({ type: "cycle", delta: -1 }) },
     ...(page ? [{ id: "export", label: "Export this page", icon: "download" as IconName, run: () => exportPage(page) }, { id: "delete", label: "Delete this page", icon: "trash" as IconName, run: () => void removeActive() }] : []),
-    { id: "import", label: "Import markdown files…", icon: "archive", run: () => importInput.current?.click() },
+    { id: "import", label: "Import PDFs and markdown files…", icon: "archive", run: () => importInput.current?.click() },
     { id: "export-all", label: "Export everything as markdown", icon: "download", run: exportAll },
     ...THEMES.map((t) => ({ id: `theme-${t.id}`, label: `Theme: ${t.label}`, icon: "palette" as IconName, run: () => setTheme(t.id) })),
     { id: "security", label: "Account, plan and security", icon: "shield", run: onOpenSecurity },
@@ -306,7 +316,7 @@ export function Shell({
         <div className={`sidebar-shell relative flex flex-col md:shrink-0 ${sidebar.open ? "md:w-[var(--sb)]" : "max-md:hidden md:w-0"}`}>
           <div className="flex min-h-0 flex-1 flex-col md:overflow-hidden">
             <div data-open={sidebar.open} className="sidebar-slide flex min-h-0 flex-1 flex-col md:w-[var(--sb)] md:shrink-0">
-              <Sidebar notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} reveal={reveal} onCollapse={toggleSidebar} newFolder={paletteNew} />
+              <Sidebar onDropFiles={(f, folder) => void importFiles(f, folder ?? "")} notes={notes} activeId={activeId} onOpen={open} onOpenSide={openSide} onExportPage={exportPage} reveal={reveal} onCollapse={toggleSidebar} newFolder={paletteNew} />
             </div>
           </div>
           <div className={`absolute inset-y-0 right-0 z-30 hidden ${sidebar.open ? "md:block" : ""}`}>
@@ -327,12 +337,12 @@ export function Shell({
         </div>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <Workspace
-            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onNewCanvas: newCanvas, createDrawing: () => notes.createCanvas("", "Untitled drawing"), images: notes.images, saveImage: notes.createImage, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar }}
+            ctx={{ ws, dispatch, pages: pagesById, folders: notes.notebooks, onEdit: (id, patch) => notes.editPage(id, patch), onNewPage: newPage, onNewCanvas: newCanvas, files: notes.files, saveFile: notes.createFile, onOpenPdf: openPdf, onImportFiles: (f) => void importFiles(f), createPage: (title) => notes.createPage("", title), createDrawing: () => notes.createCanvas("", "Untitled drawing"), images: notes.images, saveImage: notes.createImage, onReveal: showInSidebar, onExport: exportPage, sidebarOpen: sidebar.open, onToggleSidebar: toggleSidebar }}
           />
         </main>
       </div>
 
-      <input ref={importInput} type="file" multiple accept=".md,.markdown,.txt,text/markdown,text/plain" hidden aria-label="Import markdown files" onChange={(e) => void importFiles(e.target.files)} />
+      <input ref={importInput} type="file" multiple accept=".pdf,application/pdf,.md,.markdown,.txt,text/markdown,text/plain" hidden aria-label="Import files" onChange={(e) => void importFiles(e.target.files)} />
       {palette && <Palette pages={notes.pages} folders={notes.notebooks} commands={commands} onOpen={open} onClose={() => setPalette(false)} />}
 
       <footer className="flex h-8 shrink-0 items-stretch overflow-hidden border-t border-hair bg-side font-mono text-[12px] whitespace-nowrap [&>*]:shrink-0 [&>.crumb]:shrink">
@@ -352,10 +362,10 @@ export function Shell({
                 <span className="text-ink">{page.data.title || "Untitled"}</span>
               </span>
             </span>
-            <Readout icon={isCanvas(page.data) ? "canvas" : "lines"} label={isCanvas(page.data) ? "Words in the drawing" : "Words"}>
+            <Readout icon={isCanvas(page.data) ? "canvas" : "lines"} label={isCanvas(page.data) ? "Words in the drawing" : isPdfPage(page.data) ? "Words highlighted" : "Words"}>
               {wordsIn(page.data).toLocaleString()}
             </Readout>
-            <Cell icon="download" label={isCanvas(page.data) ? "Export this drawing as SVG" : "Export this page as markdown"} onClick={() => exportPage(page)} />
+            <Cell icon="download" label={isCanvas(page.data) ? "Export this drawing as SVG" : isPdfPage(page.data) ? "Export highlights as markdown" : "Export this page as markdown"} onClick={() => exportPage(page)} />
             <Cell icon="trash" label="Delete this page" onClick={() => void removeActive()} />
           </>
         ) : (

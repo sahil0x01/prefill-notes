@@ -15,8 +15,8 @@ export type Page = {
   title: string;
   /** The text (markdown), or for a canvas the drawing as JSON. */
   body: string;
-  /** Absent for text pages. */
-  kind?: "canvas";
+  /** Absent for text pages. A PDF page keeps `{file, anns}` as JSON in `body`. */
+  kind?: "canvas" | "pdf";
   created: number;
   updated: number;
 };
@@ -24,7 +24,10 @@ export type Page = {
 /** The pixels of an image on a drawing: its own record so a drawing itself stays small. */
 export type Picture = { type: "image"; data: string; created: number };
 
-export type Content = Notebook | Page | Picture;
+/** Any file the person added: a PDF, a video, a picture for a text page. Its bytes are base64 here. */
+export type FileRec = { type: "file"; name: string; mime: string; size: number; data: string; created: number };
+
+export type Content = Notebook | Page | Picture | FileRec;
 
 /** A decrypted record plus the version the server last confirmed. */
 export type Entry<T extends Content = Content> = { id: string; version: number; data: T };
@@ -32,6 +35,7 @@ export type Entry<T extends Content = Content> = { id: string; version: number; 
 export const isNotebook = (e: Entry): e is Entry<Notebook> => e.data.type === "notebook";
 export const isPage = (e: Entry): e is Entry<Page> => e.data.type === "page";
 
+export const isFile = (e: Entry): e is Entry<FileRec> => e.data.type === "file";
 export const isPicture = (e: Entry): e is Entry<Picture> => e.data.type === "image";
 
 export function isContent(value: unknown): value is Content {
@@ -39,6 +43,7 @@ export function isContent(value: unknown): value is Content {
   if (!v || typeof v !== "object") return false;
   if (v.type === "notebook") return typeof v.name === "string";
   if (v.type === "page") return typeof v.notebook === "string" && typeof v.title === "string" && typeof v.body === "string";
+  if (v.type === "file") return typeof v.name === "string" && typeof v.mime === "string" && typeof v.data === "string";
   if (v.type === "image") return typeof v.data === "string" && v.data.startsWith("data:image/");
   return false;
 }

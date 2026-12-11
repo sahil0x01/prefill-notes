@@ -4,7 +4,10 @@ import { Icon, type IconName } from "../icons";
 import * as D from "../notes/draw";
 import type { Arrow, Box, Doc, El, Label, Pt, Rect, Shape, View } from "../notes/draw";
 import { download, fileName } from "../notes/text";
-import type { Entry, Page, Picture } from "../notes/types";
+import type { Entry, FileRec, Page, Picture } from "../notes/types";
+import { fileKind, MAX_FILE_BYTES } from "../notes/files";
+import { formatBytes } from "../format";
+import { FileLightbox } from "./FileView";
 
 type Tool = "select" | "hand" | "rect" | "diamond" | "ellipse" | "arrow" | "line" | "pen" | "text" | "sticky" | "image" | "eraser";
 type Corner = "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w";
@@ -130,12 +133,17 @@ type Props = {
   onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void;
   images: Map<string, Entry<Picture>>;
   saveImage: (dataUrl: string) => string;
+  files: Map<string, Entry<FileRec>>;
+  /** Store any file as a record; null when it is empty or too big. */
+  saveFile: (f: File) => Promise<string | null>;
+  onOpenPdf: (fileId: string) => void;
 };
 
-export function Canvas({ page, onChange, images, saveImage }: Props) {
+export function Canvas({ page, onChange, images, saveImage, files: stored, saveFile, onOpenPdf }: Props) {
   const { body } = page.data;
   const root = useRef<HTMLDivElement>(null);
   const files = useRef<HTMLInputElement>(null);
+  const anyFiles = useRef<HTMLInputElement>(null);
   const cm = useContextMenu();
   const viewKey = `prefill-notes-view:${page.id}`;
 
@@ -343,6 +351,35 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       setSel(ids);
       setTool("select");
     } else if (list.length) setNotice("Only PNG, JPEG, WebP and GIF images can be added.");
+  }
+
+  /** Anything dropped or picked: pictures become pictures, other files become cards that open them. */
+  async function addAny(list: FileList | File[], at?: Pt) {
+    const all = Array.from(list);
+    const pics = all.filter((f) => /^image\/(png|jpeg|webp|gif)$/.test(f.type));
+    const rest = all.filter((f) => !pics.includes(f));
+    if (pics.length) await addImages(pics, at);
+    let next = docRef.current;
+    const ids: string[] = [];
+    let tooBig = 0;
+    for (const f of rest) {
+      const blob = await saveFile(f);
+      if (!blob) {
+        tooBig++;
+        continue;
+      }
+      const c = at ?? centre();
+      const n = ids.length;
+      const el: El = { t: "file", id: newId(), blob, name: f.name, mime: f.type, x: snap(c.x - 120 + n * 24), y: snap(c.y - 32 + n * 80), w: 240, h: 64 };
+      next = D.add(next, el);
+      ids.push(el.id);
+    }
+    if (ids.length) {
+      commit(next, docRef.current);
+      setSel(ids);
+      setTool("select");
+    }
+    if (tooBig) setNotice(`${tooBig === 1 ? "That file is" : "Those files are"} empty or over ${formatBytes(MAX_FILE_BYTES)}.`);
   }
 
   const imageUrl = (blob: string) => images.get(blob)?.data.data;
@@ -590,11 +627,21 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
     }
   }
 
+  const [viewing, setViewing] = useState<string | null>(null);
+  function openCard(card: D.FileCard) {
+    if (fileKind(card.mime, card.name) === "pdf") onOpenPdf(card.blob);
+    else setViewing(card.blob);
+  }
+
   function onDoubleClick(e: React.MouseEvent) {
     if (tool !== "select") return;
     const p = toCanvas(e);
     const id = D.hit(doc, p, grab, measure);
-    if (id) return startEdit(id);
+    if (id) {
+      const hit = D.byId(doc, id);
+      if (hit?.t === "file") return openCard(hit);
+      return startEdit(id);
+    }
     const el: Label = { t: "text", id: newId(), x: snap(p.x), y: snap(p.y), text: "", size: 2, bold: false, ...(defaults.color ? { color: defaults.color } : {}) };
     commit(D.add(doc, el));
     setSel([el.id]);
@@ -633,6 +680,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
             { label: "Select all", hint: "⌘A", onSelect: selectAll },
             { label: "Fit drawing", icon: "fit", hint: "⇧1", onSelect: () => fit() },
             { label: "Add image…", icon: "image", onSelect: () => files.current?.click() },
+            { label: "Add file…", icon: "file", onSelect: () => anyFiles.current?.click() },
             { label: "Unlock everything", icon: "lock", disabled: !hasLocked, onSelect: () => commit(D.restyle(doc, doc.els.map((x) => x.id), { locked: false })) },
           ],
     );
@@ -806,6 +854,21 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
         </div>
       );
     }
+    if (e.t === "file") {
+      const rec = stored.get(e.blob)?.data;
+      const kind = fileKind(e.mime, e.name);
+      return (
+        <div key={e.id} title="Double-click to open" className="absolute flex items-center gap-3 overflow-hidden bg-paper px-3" style={{ ...sizeCss(e), border: `1.5px solid ${INK}`, opacity: ghost(e.id) }}>
+          <span className="grid size-9 shrink-0 place-items-center border font-mono text-[10px] font-semibold" style={{ borderColor: INK }}>
+            {kind === "pdf" ? "PDF" : kind === "video" ? "VID" : kind === "audio" ? "AUD" : (e.name.split(".").pop() ?? "").slice(0, 4).toUpperCase() || "FILE"}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-medium">{e.name}</span>
+            <span className="block font-mono text-[11px] text-muted">{rec ? formatBytes(rec.size) : "not here yet"}</span>
+          </span>
+        </div>
+      );
+    }
     if (e.t === "image") {
       const src = imageUrl(e.blob);
       return src ? (
@@ -862,7 +925,7 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
       onDrop={(e) => {
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
-        void addImages(e.dataTransfer.files, toCanvas(e));
+        void addAny(e.dataTransfer.files, toCanvas(e));
       }}
       className="enter-fade relative h-full min-h-[60dvh] touch-none overflow-hidden bg-side outline-none select-none"
       style={{
@@ -1214,6 +1277,18 @@ export function Canvas({ page, onChange, images, saveImage }: Props) {
           setTool("select");
         }}
       />
+      <input
+        ref={anyFiles}
+        type="file"
+        multiple
+        hidden
+        aria-label="Add files"
+        onChange={(e) => {
+          if (e.target.files) void addAny(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      {viewing && stored.get(viewing) && <FileLightbox id={viewing} rec={stored.get(viewing)!.data} onClose={() => setViewing(null)} onOpenPdf={onOpenPdf} />}
       {cm.menu}
     </div>
   );

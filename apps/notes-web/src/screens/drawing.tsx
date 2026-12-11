@@ -2,10 +2,19 @@ import { Node, ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps } from
 import { createContext, useContext, useMemo } from "react";
 import { Icon } from "../icons";
 import { parse, toSvg } from "../notes/draw";
-import type { Entry, Page, Picture } from "../notes/types";
+import type { Entry, FileRec, Page, Picture } from "../notes/types";
 
 /** What an embedded drawing needs from the app: the drawings, and a way to open one. */
-export type DrawingsApi = { pages: Map<string, Entry<Page>>; images: Map<string, Entry<Picture>>; open: (id: string) => void };
+export type DrawingsApi = {
+  pages: Map<string, Entry<Page>>;
+  images: Map<string, Entry<Picture>>;
+  files: Map<string, Entry<FileRec>>;
+  /** Store a dropped file; null when it is empty or too big. */
+  addFile: (f: File) => Promise<string | null>;
+  /** Open a stored PDF in the reader. */
+  openPdf: (fileId: string) => void;
+  open: (id: string) => void;
+};
 export const DrawingsCtx = createContext<DrawingsApi | null>(null);
 
 const SYNTAX = /^::drawing\[([0-9a-fA-F-]{8,64})\][ \t]*(?:\n|$)/;

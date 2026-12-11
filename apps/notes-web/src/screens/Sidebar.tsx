@@ -75,6 +75,7 @@ export function Sidebar({
   reveal,
   onCollapse,
   newFolder = 0,
+  onDropFiles,
 }: {
   notes: Notes;
   activeId: string | null;
@@ -86,6 +87,8 @@ export function Sidebar({
   onCollapse: () => void;
   /** Bumped by the command palette to start a new folder. */
   newFolder?: number;
+  /** Files dropped from the desktop onto the tree: made into pages (in a folder, or at the top). */
+  onDropFiles?: (files: File[], folder: string | null) => void;
 }) {
   const folders = notes.notebooks;
   const pages = notes.pages;
@@ -177,6 +180,13 @@ export function Sidebar({
   };
 
   function dragOver(e: DragEvent, target: string | null) {
+    if (dragHas(e, "Files")) {
+      e.stopPropagation();
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setOver(target ?? ROOT);
+      return;
+    }
     if (!dragHas(e, TYPE_PAGE, TYPE_FOLDER)) return;
     e.stopPropagation();
     if (!canDrop(target)) return;
@@ -186,6 +196,13 @@ export function Sidebar({
   }
 
   function drop(e: DragEvent, target: string | null) {
+    if (dragHas(e, "Files")) {
+      e.preventDefault();
+      e.stopPropagation();
+      setOver(null);
+      onDropFiles?.(Array.from(e.dataTransfer.files), target);
+      return;
+    }
     if (!dragHas(e, TYPE_PAGE, TYPE_FOLDER)) return;
     e.preventDefault();
     e.stopPropagation();

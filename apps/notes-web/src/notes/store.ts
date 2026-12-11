@@ -2,7 +2,8 @@ import { emptyDoc, parse, serialize } from "./draw";
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { api, ApiError, errorMessage } from "../api";
 import { vault } from "../crypto/client";
-import { isContent, isNotebook, isPage, isPicture, type Content, type Entry, type Notebook, type Page } from "./types";
+import { MAX_FILE_BYTES, readFile, parsePdf, serializePdf } from "./files";
+import { isContent, isFile, isNotebook, isPage, isPicture, type Content, type Entry, type Notebook, type Page } from "./types";
 
 export type Status = "loading" | "ready" | "error";
 /** `error` carries a message; `offline` means the write is waiting to retry. */
@@ -178,7 +179,7 @@ export function useNotes(onUsage: (bytes: number) => void) {
   const createNotebook = (name: string, parent: string | null = null) =>
     create({ type: "notebook", name, cover: 0, created: Date.now(), parent });
   /** A page in a folder, or at the top level when `notebook` is "". */
-  const createPage = (notebook: string, title = "", body = "", kind?: "canvas") =>
+  const createPage = (notebook: string, title = "", body = "", kind?: "canvas" | "pdf") =>
     create({ type: "page", notebook, title, body, ...(kind ? { kind } : {}), created: Date.now(), updated: Date.now() });
   /** An empty drawing page. */
   const createCanvas = (notebook: string, title = "") => createPage(notebook, title, serialize(emptyDoc()), "canvas");
@@ -214,20 +215,46 @@ export function useNotes(onUsage: (bytes: number) => void) {
   /** Store an image's pixels as their own record; the drawing refers to it by id. */
   const createImage = (data: string) => create({ type: "image", data, created: Date.now() });
 
+  /** A file's bytes as a record of their own. Null when it is empty or over the size ceiling. */
+  async function createFile(f: File): Promise<string | null> {
+    const rec = await readFile(f);
+    return rec ? create({ ...rec, created: Date.now() }) : null;
+  }
+
+  /** A PDF as a reader page: the bytes are one record, the page holds the marks. */
+  async function createPdfPage(f: File, notebook = ""): Promise<string | null> {
+    const file = await createFile(f);
+    if (!file) return null;
+    return createPage(notebook, f.name.replace(/\.pdf$/i, ""), serializePdf({ v: 1, file, marks: [] }), "pdf");
+  }
+
+  /** The reader page for a file already stored, made on first use. */
+  const pdfPageFor = (file: string, title: string): string => {
+    const have = [...entries.current.values()].filter(isPage).find((p) => p.data.kind === "pdf" && parsePdf(p.data.body).file === file);
+    return have ? have.id : createPage("", title.replace(/\.pdf$/i, ""), serializePdf({ v: 1, file, marks: [] }), "pdf");
+  };
+
   const all = [...entries.current.values()];
   const notebooks = all.filter(isNotebook).sort((a, b) => a.data.created - b.data.created);
   const pages = all.filter(isPage);
   const images = new Map(all.filter(isPicture).map((e) => [e.id, e]));
+  const files = new Map(all.filter(isFile).map((e) => [e.id, e]));
 
   // Pictures that no drawing refers to any more (deleted from a board, or the board was deleted)
   // are removed after a day, so they stop using storage. A day, not sooner: a drawing edited
   // offline on another device may not have synced yet.
-  const orphanKey = state.status === "ready" ? `${pages.length}:${images.size}` : "";
+  const orphanKey = state.status === "ready" ? `${pages.length}:${images.size}:${files.size}` : "";
   useEffect(() => {
     if (!orphanKey) return;
     const used = new Set<string>();
     for (const p of pages) if (p.data.kind === "canvas") for (const el of parse(p.data.body).els) if (el.t === "image") used.add(el.blob);
-    const stale = [...images.values()].filter((i) => !used.has(i.id) && Date.now() - i.data.created > 24 * 3600_000).map((i) => i.id);
+    // Files are used by a text page (::file[id]), a drawing's file card, or a PDF reader page.
+    for (const p of pages) {
+      if (p.data.kind === "pdf") used.add(parsePdf(p.data.body).file);
+      else if (p.data.kind === "canvas") for (const el of parse(p.data.body).els) if (el.t === "file") used.add(el.blob);
+      else for (const m of p.data.body.matchAll(/::file\[([0-9a-fA-F-]{8,64})\]/g)) used.add(m[1]);
+    }
+    const stale = [...images.values(), ...files.values()].filter((i) => !used.has(i.id) && Date.now() - i.data.created > 24 * 3600_000).map((i) => i.id);
     if (stale.length) void remove(stale);
   }, [orphanKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -236,6 +263,11 @@ export function useNotes(onUsage: (bytes: number) => void) {
     notebooks,
     pages,
     images,
+    files,
+    createFile,
+    createPdfPage,
+    pdfPageFor,
+    maxFileBytes: MAX_FILE_BYTES,
     createImage,
     retry: () => {
       setState({ status: "loading" });
