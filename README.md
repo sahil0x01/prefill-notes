@@ -195,7 +195,7 @@ address forever.
 | Setting | |
 | --- | --- |
 | `APP_URL` | Public address of the app, used in links. Required when verification is on |
-| `RESEND_API_KEY`, `MAIL_FROM` | Send through Resend's API, e.g. `re_…` and `prefill Notes <no-reply@notes.prefill.here>`; the sending domain must be verified in Resend |
+| `RESEND_API_KEY`, `MAIL_FROM` | Send through Resend's API, e.g. `re_…` and `prefill Notes <hi@prefill.here>`; the sending domain must be verified in Resend |
 | `SMTP_URL`, `MAIL_FROM` | Any SMTP server instead, e.g. `smtps://resend:<api key>@smtp.resend.com:465`. Used only when `RESEND_API_KEY` is not set |
 | `LOG_EMAILS=true` | Local dev: write the message, link included, to the API log instead of sending it |
 | `REQUIRE_EMAIL_VERIFICATION=false` | Self-hosting without a mail server: accounts are verified at once |
@@ -244,10 +244,18 @@ when the subscription is revoked or unpaid. Billing is off until the token is se
 | `POLAR_PRODUCT_PLUS_MONTHLY`, `…_PLUS_YEARLY`, `…_PRO_MONTHLY`, `…_PRO_YEARLY` | Polar product ids, one per plan and interval; required once Polar is on. Prices must match the `plans` table |
 | `POLAR_SERVER` | `production` (default) or `sandbox`, Polar's isolated test environment with its own tokens |
 
-Signature checking and plan transitions are tested with signed requests. Not yet run against
-Polar itself: the live checkout and portal calls, and deleting an account while subscribed
-(it revokes the subscription first and refuses to delete if Polar won't). Try all three in the
-sandbox before going live.
+Run against Polar's sandbox: checkout with a test card, a declined card, the portal, cancelling,
+changing plan, and deleting an account while subscribed (it revokes the subscription first and
+refuses to delete if Polar won't). Not testable there: a renewal that fails months later. The
+token needs `checkouts:write`, `customer_sessions:write` and `subscriptions:write`.
+
+**Leaving a plan.** Changing plan and cancelling happen in the app (`POST /api/billing/change`,
+`/cancel`, `/resume`), and the server refuses a smaller plan, or cancelling to free, while the
+user stores more than that plan holds (`409 over_plan_limit`). The page says how much to free, and
+the user exports and deletes themselves; the server never deletes anyone's notes. The checks
+can't cover Polar's own portal (its cancel button), or a payment that fails and ends the
+subscription. In both cases the user simply lands over the limit, and the account stays
+readable: reading, exporting and deleting always work, only adding more is refused.
 
 **Account page.** Plan and storage with upgrade, change plan and manage billing; change
 password; make a new recovery key; delete account (asks for the password and the word

@@ -28,7 +28,7 @@ export function Security({ me, onBack, onChanged, onSignedOut }: { me: Me; onBac
         <h1 className="text-[28px] font-semibold tracking-tight">Account</h1>
         <p className="mt-2 text-[15px] text-muted">{me.user.email}</p>
         <div className="mt-10 flex max-w-[560px] flex-col gap-8">
-          <PlanCard me={me} />
+          <PlanCard me={me} onChanged={onChanged} onBack={onBack} />
           <ChangeEmail me={me} />
           <ChangePassword me={me} onChanged={onChanged} />
           <Devices onSignedOut={onSignedOut} />
@@ -176,17 +176,23 @@ function RecoveryKey({ me, onChanged }: { me: Me; onChanged: (me: Me) => void })
 }
 
 /** Plan, storage and upgrading. Payment happens on the payment provider's page; no card detail touches this app. */
-function PlanCard({ me }: { me: Me }) {
+function PlanCard({ me, onChanged, onBack }: { me: Me; onChanged: (me: Me) => void; onBack: () => void }) {
   const [billing, setBilling] = useState<Billing | null>(null);
   const [interval, setInterval] = useState<"month" | "year">("year");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { storage_used_bytes: used, storage_limit_bytes: limit } = me.plan;
-  const full = used >= limit;
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const { storage_limit_bytes: limit } = me.plan;
 
   useEffect(() => {
     api.billing().then(setBilling, () => setBilling(null));
   }, [me.plan.id]);
+
+  const cur = billing?.current;
+  const used = cur?.storage_used_bytes ?? me.plan.storage_used_bytes;
+  const full = used >= limit;
+  const free = billing?.plans.find((p) => p.price_monthly_cents === 0);
+  const paid = billing?.plans.filter((p) => p.price_monthly_cents > 0) ?? [];
 
   async function go(key: string, start: () => Promise<{ url: string }>) {
     if (busy) return;
@@ -200,9 +206,31 @@ function PlanCard({ me }: { me: Me }) {
     }
   }
 
-  const here = billing?.plans.find((p) => p.id === me.plan.id);
-  const upgrades = billing?.plans.filter((p) => p.price_monthly_cents > 0 && p.storage_limit_bytes > limit) ?? [];
-  const cur = billing?.current;
+  /** A change to the subscription lands through Polar's webhook a moment later, so look again shortly. */
+  async function act(key: string, run: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(key);
+    setError(null);
+    try {
+      await run();
+      setConfirmCancel(false);
+      await new Promise((r) => setTimeout(r, 2500));
+      const latest = await api.me();
+      if (latest) onChanged(latest);
+      setBilling(await api.billing());
+    } catch (e) {
+      setError(errorMessage(e));
+      // The server is the judge of what fits; take its latest figures.
+      api.billing().then(setBilling, () => {});
+    }
+    setBusy(null);
+  }
+
+  const over = (plan: { storage_limit_bytes: number }) => Math.max(0, used - plan.storage_limit_bytes);
+  const when = cur?.renews_at ? new Date(cur.renews_at).toLocaleDateString(undefined, { dateStyle: "long" }) : "the end of the period";
+  const subscribed = !!cur?.subscribed;
+  // Without a plan, only bigger ones are offered; with one, every plan, so it can go up or down.
+  const offered = subscribed ? paid : paid.filter((p) => p.storage_limit_bytes > limit);
   return (
     <Card>
       <div className="flex flex-col gap-4 p-6">
@@ -219,13 +247,13 @@ function PlanCard({ me }: { me: Me }) {
         {!full && used / limit >= 0.9 && <Notice>You've used over 90% of your storage.</Notice>}
         {cur?.renews_at && (
           <p className="text-[13.5px] text-muted">
-            {cur.cancels ? "Ends" : "Renews"} on {new Date(cur.renews_at).toLocaleDateString(undefined, { dateStyle: "long" })}
+            {cur.cancels ? "Ends" : "Renews"} on {when}
             {cur.interval ? ` · billed ${cur.interval === "year" ? "yearly" : "monthly"}` : ""}
             {cur.status === "past_due" ? " · your last payment failed, update your card" : ""}
           </p>
         )}
         {billing && !billing.enabled && <p className="text-[13.5px] leading-[1.55] text-muted">Paid plans aren't open yet. Everything works on the free plan, and nothing is taken away when they open.</p>}
-        {billing?.enabled && upgrades.length > 0 && (
+        {billing?.enabled && offered.length > 0 && (
           <>
             <div role="group" aria-label="Billing period" className="flex w-fit border border-ink text-[13px]">
               {(["year", "month"] as const).map((v) => (
@@ -235,30 +263,69 @@ function PlanCard({ me }: { me: Me }) {
               ))}
             </div>
             <ul className="flex flex-col gap-3">
-              {upgrades.map((p) => (
-                <li key={p.id} className="flex items-center justify-between gap-4 border border-hair p-3.5">
-                  <span>
-                    <span className="block text-[15px] font-semibold">{p.name} · {formatBytes(p.storage_limit_bytes)}</span>
-                    <span className="block font-mono text-[12px] text-muted">
-                      {interval === "year" ? `${formatPrice(p.price_yearly_cents)} / year` : `${formatPrice(p.price_monthly_cents)} / month`}
-                    </span>
-                  </span>
-                  {cur?.subscribed ? (
-                    <Button type="button" variant="plain" busy={busy === "portal"} onClick={() => go("portal", api.billingPortal)}>Change plan</Button>
-                  ) : (
-                    <Button type="button" busy={busy === p.id} onClick={() => go(p.id, () => api.checkout(p.id, interval))}>Upgrade</Button>
-                  )}
-                </li>
-              ))}
+              {offered.map((p) => {
+                const here = subscribed && me.plan.id === p.id && cur?.interval === interval;
+                const smaller = p.storage_limit_bytes < limit;
+                const short = smaller ? over(p) : 0;
+                return (
+                  <li key={p.id} className="flex flex-col gap-3 border border-hair p-3.5">
+                    <div className="flex items-center justify-between gap-4">
+                      <span>
+                        <span className="block text-[15px] font-semibold">{p.name} · {formatBytes(p.storage_limit_bytes)}</span>
+                        <span className="block font-mono text-[12px] text-muted">
+                          {interval === "year" ? `${formatPrice(p.price_yearly_cents)} / year` : `${formatPrice(p.price_monthly_cents)} / month`}
+                        </span>
+                      </span>
+                      {here ? (
+                        <span className="font-mono text-[12px] text-muted">Your plan</span>
+                      ) : subscribed ? (
+                        <Button type="button" variant="plain" busy={busy === p.id} disabled={short > 0} onClick={() => act(p.id, () => api.changePlan(p.id, interval))}>
+                          {smaller ? "Downgrade" : "Switch"}
+                        </Button>
+                      ) : (
+                        <Button type="button" busy={busy === p.id} onClick={() => go(p.id, () => api.checkout(p.id, interval))}>Upgrade</Button>
+                      )}
+                    </div>
+                    {short > 0 && (
+                      <Notice>
+                        You store {formatBytes(used)}, and {p.name} holds {formatBytes(p.storage_limit_bytes)}. Export your notes and delete at least {formatBytes(short)}, then come back to switch.{" "}
+                        <button type="button" onClick={onBack} className="font-medium underline">Back to my notes</button>
+                      </Notice>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
+            {subscribed && <p className="text-[12.5px] text-muted">A switch takes effect now. You pay or get credit for the days left in this period.</p>}
           </>
+        )}
+        {billing?.enabled && subscribed && free && (
+          <div className="flex flex-col gap-3">
+            {cur?.cancels ? (
+              <Button type="button" variant="plain" busy={busy === "resume"} onClick={() => act("resume", api.resumePlan)}>Keep my plan (undo cancel)</Button>
+            ) : over(free) > 0 ? (
+              <Notice>
+                To cancel, your notes have to fit the free plan ({formatBytes(free.storage_limit_bytes)}). You store {formatBytes(used)}. Export everything, then delete at least {formatBytes(over(free))}.{" "}
+                <button type="button" onClick={onBack} className="font-medium underline">Back to my notes</button>
+              </Notice>
+            ) : confirmCancel ? (
+              <div className="flex flex-col gap-3 border border-ink p-3.5">
+                <p className="text-[13.5px] leading-[1.55]">Your plan stays until {when}, then you move to the free plan ({formatBytes(free.storage_limit_bytes)}). Your notes are kept, and you've {formatBytes(used)} stored, which fits.</p>
+                <div className="flex gap-2">
+                  <Button type="button" busy={busy === "cancel"} onClick={() => act("cancel", api.cancelPlan)}>Cancel at {when}</Button>
+                  <Button type="button" variant="plain" onClick={() => setConfirmCancel(false)}>Keep my plan</Button>
+                </div>
+              </div>
+            ) : (
+              <Button type="button" variant="plain" onClick={() => setConfirmCancel(true)}>Cancel plan</Button>
+            )}
+          </div>
         )}
         {cur?.can_manage && (
           <Button type="button" variant="plain" busy={busy === "portal"} onClick={() => go("portal", api.billingPortal)}>
             Manage billing, card and invoices
           </Button>
         )}
-        {here && me.plan.id !== "free" && <p className="text-[12.5px] text-muted">Cancelling keeps your notes. Over the free limit you can read, export and delete, but not add.</p>}
         <div aria-live="polite">{error && <FormError>{error}</FormError>}</div>
       </div>
     </Card>

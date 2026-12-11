@@ -98,7 +98,7 @@ pub(crate) struct UserRow {
     wrapped_account_key: Vec<u8>,
     public_key: Vec<u8>,
     wrapped_private_key: Vec<u8>,
-    storage_used_bytes: i64,
+    pub(crate) storage_used_bytes: i64,
     plan_id: String,
     plan_name: String,
     storage_limit_bytes: i64,
@@ -139,7 +139,7 @@ struct MePlan {
     id: String,
     name: String,
     storage_limit_bytes: i64,
-    storage_used_bytes: i64,
+    pub(crate) storage_used_bytes: i64,
 }
 
 #[derive(Serialize)]

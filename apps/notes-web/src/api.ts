@@ -49,7 +49,7 @@ export type PlanInfo = { id: string; name: string; storage_limit_bytes: number; 
 export type Billing = {
   enabled: boolean;
   plans: PlanInfo[];
-  current: { plan_id: string; interval: "month" | "year" | null; status: string | null; renews_at: string | null; cancels: boolean; can_manage: boolean; subscribed: boolean };
+  current: { plan_id: string; interval: "month" | "year" | null; status: string | null; renews_at: string | null; cancels: boolean; can_manage: boolean; subscribed: boolean; storage_used_bytes: number };
 };
 
 export type DeviceSession = { id: string; device: string; created_at: string; last_seen_at: string; current: boolean };
@@ -105,6 +105,9 @@ export const api = {
   confirmEmailChange: (token: string) => call<{ ok: true }>("/api/auth/confirm-email-change", { token }),
   billing: () => call<Billing>("/api/billing"),
   checkout: (plan: string, interval: "month" | "year") => call<{ url: string }>("/api/billing/checkout", { plan, interval }),
+  changePlan: (plan: string, interval: "month" | "year") => call<{ ok: true }>("/api/billing/change", { plan, interval }),
+  cancelPlan: () => call<{ ok: true }>("/api/billing/cancel", {}),
+  resumePlan: () => call<{ ok: true }>("/api/billing/resume", {}),
   billingPortal: () => call<{ url: string }>("/api/billing/portal", {}),
   deleteAccount: (currentAuthKey: string) => call<{ ok: true }>("/api/account/delete", { current_auth_key: currentAuthKey }),
   verifyEmail: (token: string) => call<{ ok: true }>("/api/auth/verify-email", { token }),
@@ -122,10 +125,11 @@ const MESSAGES: Record<string, string> = {
   version_conflict: "This changed somewhere else.",
   invalid_recovery: "That email and recovery key don't match.",
   unauthorized: "You need to log in first.",
+  over_plan_limit: "You store more than that plan holds. Export or delete some notes first, then try again.",
   same_email: "That is already your email address.",
   billing_unavailable: "Paid plans aren't open yet.",
   billing_error: "The payment service didn't answer. Try again in a moment.",
-  already_subscribed: "You already have a plan. Use Manage billing to change it.",
+  already_subscribed: "You already have a plan. Use Change plan below.",
   no_subscription: "There's no billing account to manage yet.",
   network: "Couldn't reach the server. Check your connection.",
 };

@@ -95,6 +95,29 @@ impl Billing {
     }
 }
 
+impl Billing {
+    async fn patch(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+        let res = self
+            .http
+            .patch(format!("{}{path}", self.api))
+            .bearer_auth(&self.token)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, path, "polar request failed");
+                ApiError(StatusCode::BAD_GATEWAY, "billing_error")
+            })?;
+        let status = res.status();
+        let out: Value = res.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            tracing::error!(path, %status, error = %out, "polar refused the request");
+            return Err(ApiError(StatusCode::BAD_GATEWAY, "billing_error"));
+        }
+        Ok(out)
+    }
+}
+
 fn unavailable() -> ApiError {
     ApiError(StatusCode::NOT_IMPLEMENTED, "billing_unavailable")
 }
@@ -121,6 +144,8 @@ pub struct Current {
     can_manage: bool,
     /// A subscription is live, so plan changes go through the portal, not a new checkout.
     subscribed: bool,
+    /// What the user stores right now, so the app can say how much to free before a downgrade.
+    storage_used_bytes: i64,
 }
 
 #[derive(Serialize)]
@@ -159,6 +184,7 @@ pub async fn info(State(state): State<AppState>, headers: HeaderMap) -> Result<J
             cancels: row.3,
             can_manage: row.4.is_some() && state.billing.is_some(),
             subscribed: row.5.is_some() && state.billing.is_some(),
+            storage_used_bytes: user.storage_used_bytes,
         },
     }))
 }
@@ -238,6 +264,94 @@ pub async fn portal(State(state): State<AppState>, headers: HeaderMap) -> Result
         .await?;
     let url = session["customer_portal_url"].as_str().ok_or(ApiError(StatusCode::BAD_GATEWAY, "billing_error"))?;
     Ok(Json(Url { url: url.to_owned() }))
+}
+
+/// The user's live subscription id, or 409 when there is none.
+async fn live_subscription(state: &AppState, user: Uuid) -> Result<String, ApiError> {
+    sqlx::query_scalar::<_, Option<String>>("SELECT billing_subscription_id FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(&state.db)
+        .await
+        .map_err(auth::db_error)?
+        .ok_or(ApiError(StatusCode::CONFLICT, "no_subscription"))
+}
+
+/// What a plan holds, and what this user stores, in one read. A plan or a user that isn't there is
+/// a server fault, not the caller's.
+async fn fits(state: &AppState, user: Uuid, plan: &str) -> Result<bool, ApiError> {
+    let (used, limit): (i64, i64) = sqlx::query_as(
+        "SELECT u.storage_used_bytes, p.storage_limit_bytes FROM users u, plans p WHERE u.id = $1 AND p.id = $2",
+    )
+    .bind(user)
+    .bind(plan)
+    .fetch_one(&state.db)
+    .await
+    .map_err(auth::db_error)?;
+    Ok(used <= limit)
+}
+
+#[derive(Deserialize)]
+pub struct ChangeRequest {
+    plan: String,
+    interval: String,
+}
+
+/// Move a live subscription to another plan or interval. A smaller plan is only allowed when what
+/// the user stores already fits in it, so a downgrade never leaves anyone over their limit; the
+/// app asks them to export or delete first. The plan itself changes when Polar's webhook arrives.
+pub async fn change(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<ChangeRequest>) -> Result<Json<Done>, ApiError> {
+    let billing = state.billing.as_ref().ok_or_else(unavailable)?;
+    let user = auth::session_user(&state, &headers).await?;
+    if !state.limits.account.allow(&user.id.to_string()) {
+        return Err(ApiError::RATE_LIMITED);
+    }
+    let bad = || ApiError(StatusCode::BAD_REQUEST, "invalid_request");
+    let plan: &'static str = match req.plan.as_str() {
+        "plus" => "plus",
+        "pro" => "pro",
+        _ => return Err(bad()),
+    };
+    let interval: &'static str = match req.interval.as_str() {
+        "month" => "month",
+        "year" => "year",
+        _ => return Err(bad()),
+    };
+    let sub = live_subscription(&state, user.id).await?;
+    if !fits(&state, user.id, plan).await? {
+        return Err(ApiError(StatusCode::CONFLICT, "over_plan_limit"));
+    }
+    // The change is charged or credited for the days left, and takes effect at once.
+    billing
+        .patch(&format!("/subscriptions/{sub}"), &json!({ "product_id": billing.products[&(plan, interval)], "proration_behavior": "prorate" }))
+        .await?;
+    tracing::info!(user = %user.id, plan, interval, "plan change requested");
+    Ok(Json(Done { ok: true }))
+}
+
+/// End the subscription at the end of the paid period, but only when the free plan can hold what
+/// the user stores. Otherwise the app asks them to export or delete first.
+pub async fn cancel(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Done>, ApiError> {
+    let billing = state.billing.as_ref().ok_or_else(unavailable)?;
+    let user = auth::session_user(&state, &headers).await?;
+    if !state.limits.account.allow(&user.id.to_string()) {
+        return Err(ApiError::RATE_LIMITED);
+    }
+    let sub = live_subscription(&state, user.id).await?;
+    if !fits(&state, user.id, "free").await? {
+        return Err(ApiError(StatusCode::CONFLICT, "over_plan_limit"));
+    }
+    billing.patch(&format!("/subscriptions/{sub}"), &json!({ "cancel_at_period_end": true })).await?;
+    tracing::info!(user = %user.id, "cancel at period end requested");
+    Ok(Json(Done { ok: true }))
+}
+
+/// Take back a cancel that hasn't happened yet.
+pub async fn resume(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Done>, ApiError> {
+    let billing = state.billing.as_ref().ok_or_else(unavailable)?;
+    let user = auth::session_user(&state, &headers).await?;
+    let sub = live_subscription(&state, user.id).await?;
+    billing.patch(&format!("/subscriptions/{sub}"), &json!({ "cancel_at_period_end": false })).await?;
+    Ok(Json(Done { ok: true }))
 }
 
 /// Before an account is deleted: end its subscription so it isn't billed again.
