@@ -1,11 +1,11 @@
 # Site blocks for the shared Caddy on the VPS (/opt/prefill-code/Caddyfile).
 # notes-web, notes-app and notes-api are aliases on the prefill-code-prod_default network.
 
-# Landing page. It only needs the waitlist and the health check, so the account
-# endpoints aren't reachable from this host.
+# Landing page, with "Get started" and "Sign in" links to the app. It only needs the health
+# check, so the account endpoints aren't reachable from this host.
 notes.prefill.here {
 	encode zstd gzip
-	@public path /api/waitlist /api/health
+	@public path /api/health
 	handle @public {
 		reverse_proxy notes-api:8080
 	}

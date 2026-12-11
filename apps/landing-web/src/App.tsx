@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { EncryptDemo } from "./components/EncryptDemo";
-import { WaitlistForm } from "./components/WaitlistForm";
-import { PlanProvider, usePlan } from "./plan";
 
 export function App() {
   useReveal();
   return (
-    <PlanProvider>
+    <>
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:bg-ink focus:px-3 focus:py-2 focus:text-paper"
@@ -24,7 +22,7 @@ export function App() {
         <Join />
       </main>
       <Footer />
-    </PlanProvider>
+    </>
   );
 }
 
@@ -75,13 +73,28 @@ function Frame({ children, bar = true }: { children: ReactNode; bar?: boolean })
   );
 }
 
-function scrollToJoin() {
-  const el = document.getElementById("join");
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  el?.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
-  window.setTimeout(
-    () => el?.querySelector<HTMLInputElement>("input[type=email]")?.focus({ preventScroll: true }),
-    350,
+/** Where the app lives. Accounts are made and used there, not on this page. */
+const APP_URL = (import.meta.env.VITE_APP_URL as string | undefined) || (import.meta.env.DEV ? "http://localhost:5181" : "https://app.notes.prefill.here");
+const SIGNUP_URL = `${APP_URL}/signup`;
+const LOGIN_URL = `${APP_URL}/login`;
+
+/** The main action: a solid pixel button. */
+function GetStarted({ children = "Get started for free", tone = "light", className = "" }: { children?: ReactNode; tone?: "light" | "dark"; className?: string }) {
+  const dark = tone === "dark";
+  return (
+    <span className={`px-btn inline-block ${className}`} style={{ filter: `drop-shadow(2px 2px 0 ${dark ? "var(--color-paper)" : "var(--color-ink)"})` }}>
+      <a href={SIGNUP_URL} className={`notch-sm inline-block px-5 py-2.5 text-[14px] font-medium ${dark ? "bg-paper text-ink" : "bg-ink text-paper"}`}>
+        {children}
+      </a>
+    </span>
+  );
+}
+
+function SignIn({ tone = "light" }: { tone?: "light" | "dark" }) {
+  return (
+    <a href={LOGIN_URL} className={`text-[14px] font-medium underline decoration-2 underline-offset-4 ${tone === "dark" ? "decoration-paper/30 hover:decoration-paper" : "decoration-hair hover:decoration-ink"}`}>
+      Sign in
+    </a>
   );
 }
 
@@ -133,10 +146,13 @@ function Header() {
           >
             <GitHubIcon />
           </a>
+          <a href={LOGIN_URL} className="hidden text-[13px] text-muted transition-colors duration-100 hover:text-ink sm:inline">
+            Sign in
+          </a>
           <span className="px-btn" style={{ filter: "drop-shadow(2px 2px 0 var(--color-ink))" }}>
-            <button onClick={scrollToJoin} className="notch-sm bg-ink px-3.5 py-1.5 text-[13px] font-medium text-paper">
-              Join the waitlist
-            </button>
+            <a href={SIGNUP_URL} className="notch-sm inline-block bg-ink px-3.5 py-1.5 text-[13px] font-medium text-paper">
+              Get started free
+            </a>
           </span>
         </div>
       </Container>
@@ -187,9 +203,11 @@ function Hero() {
           <p className="mt-5 max-w-[480px] text-[18px] leading-[1.6] text-pretty text-muted">
             Encrypted in your browser before they're saved. Open source, and free to self-host.
           </p>
-          <div className="mt-8 flex w-full justify-center text-left">
-            <WaitlistForm />
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-4">
+            <GetStarted />
+            <SignIn />
           </div>
+          <p className="mt-4 text-[13px] text-muted">Free up to 100 MB. No card needed.</p>
         </div>
         <div className="mx-auto mt-14 max-w-[1080px] sm:mt-20">
           <Frame>
@@ -318,7 +336,6 @@ function Price({ tier, yearly }: { tier: Tier; yearly: boolean }) {
 
 function Pricing() {
   const [yearly, setYearly] = useState(true);
-  const [, setPlan] = usePlan();
   return (
     <section id="pricing" className="border-b border-hair py-20 sm:py-28">
       <Container>
@@ -356,21 +373,15 @@ function Pricing() {
                 <Price tier={tier} yearly={yearly} />
                 <p className="mt-6 border-t border-hair pt-5 font-mono text-[13px]">{tier.storage} of storage</p>
                 <p className="mt-2 text-[14px] leading-[1.55] text-muted">{tier.note}</p>
-                <button
-                  onClick={() => {
-                    setPlan("hosted");
-                    scrollToJoin();
-                  }}
-                  className="mt-7 self-start text-[14px] font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink"
-                >
-                  Join the waitlist
-                </button>
+                <a href={SIGNUP_URL} className="mt-7 self-start text-[14px] font-medium underline decoration-hair decoration-2 underline-offset-4 hover:decoration-ink">
+                  {tier.monthly === 0 ? "Get started free" : "Start free, upgrade later"}
+                </a>
               </div>
             </div>
           ))}
         </div>
         <p className="reveal mt-6 text-[13px] leading-[1.6] text-muted">
-          Prices in US dollars. Paid plans open after launch. If you go over your storage you can still read, export and
+          Prices in US dollars. Paid plans aren't open yet; the free plan has every feature. If you go over your storage you can still read, export and
           delete everything; you just can't add more until you upgrade or free up space.
         </p>
       </Container>
@@ -414,7 +425,7 @@ const FAQ: [string, string][] = [
   ["What if I forget my password?", "Use the recovery key you get at signup. Lose both and the notes can't be decrypted."],
   ["What does it cost?", "Hosted Notes is free for up to 100 MB, with every feature included. Plus is $3 a month for 10 GB and Pro is $8 a month for 100 GB, or two months free if you pay yearly. Self-hosting is free with no limit."],
   ["Can I share a notebook?", "Not in the first version."],
-  ["When does it open?", "No date yet. The waitlist hears first."],
+  ["Is it open?", "Yes. Make a free account and start writing; there is no waitlist."],
 ];
 
 function Faq() {
@@ -448,10 +459,11 @@ function Join() {
   return (
     <section id="join" className="bg-ink py-20 text-paper sm:py-28">
       <Container className="flex flex-col items-center text-center">
-        <H2>Join the waitlist</H2>
-        <p className="mt-3 text-[16px] text-paper/60">One email when Notes opens.</p>
-        <div className="mt-8 flex w-full justify-center text-left">
-          <WaitlistForm tone="dark" />
+        <H2>Start writing in private</H2>
+        <p className="mt-3 text-[16px] text-paper/60">A free account takes a minute. Your password never leaves your browser.</p>
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-4">
+          <GetStarted tone="dark" />
+          <SignIn tone="dark" />
         </div>
       </Container>
     </section>

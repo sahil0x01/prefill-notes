@@ -6,8 +6,8 @@ Zero-knowledge everyday apps: the server stores and syncs your data but can't re
 
 | Path | What |
 | --- | --- |
-| `apps/landing-web` | Notes landing page + waitlist form (React, Vite, Tailwind v4) |
-| `apps/notes-api` | Waitlist API (Rust, Axum, sqlx, Postgres) |
+| `apps/landing-web` | Notes landing page with get-started and sign-in links (React, Vite, Tailwind v4) |
+| `apps/notes-api` | Accounts, sync and billing API (Rust, Axum, sqlx, Postgres) |
 | `apps/demo-video` | Hero demo video (Remotion), built from the Notes design. `pnpm --filter @prefill/demo-video render` writes the MP4, WebM and poster into `apps/landing-web/public/demo`; `stills` writes the screenshots |
 | `deploy/compose.yml` | A local Postgres for development |
 | `deploy/compose.prod.yml` | Production: landing page + API on the shared VPS network |
@@ -309,7 +309,7 @@ the machine, and run the second now and then.
 Not built yet: changing the email address, two-factor sign-in, and a list of signed-in
 devices to sign out one by one.
 
-## Waitlist API
+## Waitlist API (no longer used by the landing page)
 
 `POST /api/waitlist` with `{ "email": "...", "plan": "hosted" | "self-host" | "undecided", "product": "notes" }`
 
@@ -330,7 +330,7 @@ psql "$DATABASE_URL" -c "\copy (select email, plan, created_at from prefill_note
 ## Deploy
 
 Production runs on the prefill VPS, next to the code and track stacks, at two hosts:
-<https://notes.prefill.here> (landing page and waitlist) and <https://app.notes.prefill.here>
+<https://notes.prefill.here> (landing page) and <https://app.notes.prefill.here>
 (the Notes app and its API). Add an A/AAAA record for the app host before the first deploy.
 Notes brings no Caddy or Postgres of its own:
 
@@ -340,7 +340,7 @@ Notes brings no Caddy or Postgres of its own:
   stricter CSP (`deploy/app.Caddyfile`) that allows WebAssembly for libsodium.
 - The shared Caddy (`/opt/prefill-code/Caddyfile`) terminates HTTPS and routes
   the app host's `/api/*` to `notes-api` and the rest to `notes-app`. The landing host
-  only forwards `/api/waitlist` and `/api/health`, so the account endpoints aren't reachable
+  only forwards `/api/health`, so the account endpoints aren't reachable
   there. The site blocks are in `deploy/shared-caddy.Caddyfile`.
 - Accounts and the waitlist are stored in schema `prefill_notes` of the shared Postgres.
 
