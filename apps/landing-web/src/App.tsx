@@ -385,10 +385,10 @@ function YouVsServer() {
 
 /* ── part of prefill ─────────────────────────────────────────────── */
 
-const SUITE: { name: string; host: string; tag: string; here?: boolean }[] = [
-  { name: "Notes", host: "notes.prefill.here", tag: "You're here", here: true },
-  { name: "Journal", host: "journal.prefill.here", tag: "Soon" },
-  { name: "Tasks", host: "tasks.prefill.here", tag: "Soon" },
+const SUITE: { name: string; host: string; here?: boolean }[] = [
+  { name: "Notes", host: "notes.prefill.here", here: true },
+  { name: "Journal", host: "journal.prefill.here" },
+  { name: "Tasks", host: "tasks.prefill.here" },
 ];
 
 function PartOfPrefill() {
@@ -410,11 +410,14 @@ function PartOfPrefill() {
         <ul className="reveal grid gap-4 sm:grid-cols-3">
           {SUITE.map((app) => (
             <li key={app.name} className={`notch flex p-[1px] ${app.here ? "bg-ink" : "bg-hair"}`}>
-              <div className={`notch flex w-full flex-col gap-1 p-5 ${app.here ? "bg-paper" : "bg-side"}`}>
-                <span className={`font-mono text-[11px] tracking-[0.06em] uppercase ${app.here ? "text-ink" : "text-muted"}`}>{app.tag}</span>
-                <span className={`mt-3 text-[20px] font-semibold tracking-[-0.02em] ${app.here ? "" : "text-muted"}`}>{app.name}</span>
+              <a
+                href={app.here ? "#" : `https://${app.host}`}
+                aria-current={app.here ? "page" : undefined}
+                className={`notch flex w-full flex-col gap-1 p-5 ${app.here ? "bg-paper" : "bg-side hover:bg-paper"}`}
+              >
+                <span className="text-[20px] font-semibold tracking-[-0.02em]">{app.name}</span>
                 <span className="font-mono text-[12px] text-muted">{app.host}</span>
-              </div>
+              </a>
             </li>
           ))}
         </ul>
@@ -519,7 +522,7 @@ function Pricing() {
           ))}
         </div>
         <p className="reveal mt-6 text-[13px] leading-[1.6] text-muted">
-          Prices in US dollars. Paid plans aren't open yet; the free plan has every feature. If you go over your storage you can still read, export and
+          Prices in US dollars. If you go over your storage you can still read, export and
           delete everything; you just can't add more until you upgrade or free up space.
         </p>
       </Container>
@@ -617,8 +620,8 @@ function Footer() {
         <Logo />
         <nav aria-label="prefill apps" className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <a href="#" className="text-ink">Notes</a>
-          <span>Journal</span>
-          <span>Tasks</span>
+          <a href="https://journal.prefill.here" className="transition-colors duration-100 hover:text-ink">Journal</a>
+          <a href="https://tasks.prefill.here" className="transition-colors duration-100 hover:text-ink">Tasks</a>
           <a href={HOME_URL} className="transition-colors duration-100 hover:text-ink">All apps</a>
         </nav>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
