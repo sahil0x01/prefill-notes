@@ -435,10 +435,10 @@ type Tier = {
 };
 
 // Keep in step with the `plans` table in prefill-accounts (apps/accounts-api/migrations), which
-// bills every prefill app. The paid plan's price isn't set yet.
+// bills every prefill app. Polar's two products charge these amounts.
 const TIERS: Tier[] = [
   { name: "Free", storage: "100 MB", monthly: 0, yearly: 0, note: "Plenty for text. Every feature included." },
-  { name: "prefill", storage: "100 GB", monthly: null, yearly: null, note: "For images, PDFs, canvases and a whole archive of attachments." },
+  { name: "prefill", storage: "100 GB", monthly: 5, yearly: 50, note: "For images, PDFs, canvases and a whole archive of attachments." },
 ];
 
 function Price({ tier, yearly }: { tier: Tier; yearly: boolean }) {
@@ -563,7 +563,7 @@ const FAQ: [string, string][] = [
   ["Do I need a separate account for each app?", "No. One prefill account works in Notes, Journal and every app that comes next."],
   ["If I already use Journal, can I use it for Notes?", "Yes. Sign in with the same prefill account. Your notebooks start empty and are encrypted with your key."],
   ["What if I forget my password?", "Use the recovery key you get at signup. Lose both and the notes can't be decrypted."],
-  ["What does it cost?", "Hosted prefill is free for up to 100 MB, with every feature included. The paid prefill plan gives 100 GB, monthly or yearly; its price isn't set yet. One plan covers every prefill app, and you manage it from the account page in any of them. Self-hosting is free with no limit."],
+  ["What does it cost?", "Hosted prefill is free for up to 100 MB, with every feature included. The paid prefill plan gives 100 GB for $5 a month or $50 a year. One plan covers every prefill app, and you manage it from the account page in any of them. Self-hosting is free with no limit."],
   ["Can I share a notebook?", "Not in the first version."],
   ["Is it open?", "Yes. Make a free account and start writing; there is no waitlist."],
 ];
