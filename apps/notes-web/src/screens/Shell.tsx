@@ -4,10 +4,11 @@ import { useContextMenu } from "../ContextMenu";
 import { Sash } from "../Sash";
 import { Icon, type IconName } from "../icons";
 import { useNotes, type SaveState } from "../notes/store";
+import { safeName, saveAll, savedNote, unique } from "../download";
 import { download, fileName } from "../notes/text";
 import { MAX_IMPORT_BYTES, isImportable, parseImport } from "../notes/importer";
 import { exportOf, isCanvas, isPdfPage, wordsIn } from "../notes/page";
-import { isPdf } from "../notes/files";
+import { fileBytes, isPdf } from "../notes/files";
 import { drawingToText, textToDrawing } from "../notes/convert";
 import { parse } from "../notes/draw";
 import { childFolders, childPages, pathOf } from "../notes/tree";
@@ -211,6 +212,27 @@ export function Shell({
     download("prefill Notes export.md", out.join("\n"));
   }
 
+  /** How a "download all files" is going, shown until dismissed. */
+  const [fileSave, setFileSave] = useState<{ busy: boolean; note: string } | null>(null);
+  async function downloadFiles() {
+    if (fileSave?.busy) return;
+    const taken = new Set<string>();
+    const items = [...notes.files].map(([id, { data: rec }]) => ({
+      name: unique(safeName(rec.name), taken),
+      date: new Date(rec.created),
+      size: rec.size,
+      load: () => fileBytes(id, rec),
+    }));
+    if (!items.length) return setFileSave({ busy: false, note: "There are no files to download." });
+    setFileSave({ busy: true, note: "Getting ready…" });
+    try {
+      const out = await saveAll(items, "prefill Notes files", (done, total) => setFileSave({ busy: true, note: `Downloading file ${Math.min(done + 1, total)} of ${total}. Keep this tab open.` }));
+      setFileSave(out.cancelled ? null : { busy: false, note: savedNote(out) });
+    } catch {
+      setFileSave({ busy: false, note: "Couldn't write the files. Check the space on your disk and try again." });
+    }
+  }
+
   /** Pick or drop markdown, text or PDF files: each becomes a page (a PDF opens in the reader). Read here in the browser; the bytes are encrypted before they are saved. */
   async function importFiles(files: FileList | File[] | null, folder = "") {
     if (!files?.length) return;
@@ -315,6 +337,7 @@ export function Shell({
       ...THEMES.map((t) => ({ label: `Theme: ${t.label}`, icon: "palette" as IconName, checked: t.id === theme, onSelect: () => setTheme(t.id) })),
       "sep",
       { label: "Export everything as markdown", icon: "download", onSelect: exportAll },
+      { label: "Download all files", icon: "download", onSelect: () => void downloadFiles() },
       { label: "Log out", icon: "logout", onSelect: logout },
     ]);
   };
@@ -339,6 +362,7 @@ export function Shell({
     ...(page && !isPdfPage(page.data) ? [{ id: "convert", label: isCanvas(page.data) ? "Make a text page from this drawing (copy)" : "Make a drawing from this page (copy)", icon: (isCanvas(page.data) ? "file" : "canvas") as IconName, run: () => convertPage(page) }] : []),
     { id: "import", label: "Import PDFs and markdown files…", icon: "archive", run: () => importInput.current?.click() },
     { id: "export-all", label: "Export everything as markdown", icon: "download", run: exportAll },
+    { id: "download-files", label: "Download all files", icon: "download", run: () => void downloadFiles() },
     ...THEMES.map((t) => ({ id: `theme-${t.id}`, label: `Theme: ${t.label}`, icon: "palette" as IconName, run: () => setTheme(t.id) })),
     { id: "security", label: "Account, plan and security", icon: "settings", run: () => onOpenSecurity() },
     { id: "logout", label: "Log out", icon: "logout" as IconName, run: logout },
@@ -490,6 +514,16 @@ export function Shell({
         <Cell icon="settings" label="Settings" onClick={openSettings} />
         <Cell icon="logout" label="Log out" onClick={logout} />
       </footer>
+      {fileSave && (
+        <div role="status" className="fixed right-3 bottom-12 z-40 flex max-w-[360px] items-start gap-3 border border-ink bg-paper px-3 py-2 text-[13px] leading-[1.5]">
+          <span>{fileSave.note}</span>
+          {!fileSave.busy && (
+            <button type="button" aria-label="Dismiss" onClick={() => setFileSave(null)} className="px-1 text-muted hover:bg-ink hover:text-paper">
+              <Icon name="x" />
+            </button>
+          )}
+        </div>
+      )}
       {cm.menu}
     </div>
   );

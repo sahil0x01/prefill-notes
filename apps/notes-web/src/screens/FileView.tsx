@@ -4,19 +4,25 @@ import { formatBytes } from "../format";
 import { Icon } from "../icons";
 import type { FileRec } from "../notes/types";
 
-/** A blob: address for a stored file, once it is ready. */
-export function useFileUrl(id: string, rec: FileRec | undefined): string | null {
-  const [url, setUrl] = useState<string | null>(null);
+function useFile(id: string, rec: FileRec | undefined): { url: string | null; failed: boolean } {
+  const [state, setState] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false });
   useEffect(() => {
     let live = true;
-    setUrl(null);
-    if (rec) void fileUrl(id, rec).then((u) => live && setUrl(u));
+    setState({ url: null, failed: false });
+    if (rec)
+      void fileUrl(id, rec).then(
+        (url) => live && setState({ url, failed: false }),
+        () => live && setState({ url: null, failed: true }),
+      );
     return () => {
       live = false;
     };
   }, [id, rec]);
-  return url;
+  return state;
 }
+
+/** A blob: address for a stored file, once it is ready. */
+export const useFileUrl = (id: string, rec: FileRec | undefined): string | null => useFile(id, rec).url;
 
 const PdfPreview = lazy(() => import("./PdfPreview"));
 
@@ -30,7 +36,7 @@ export const canEmbed = (rec: FileRec) => fileKind(rec.mime, rec.name) !== "othe
 export function FileView({ id, rec, embed = true, onOpenPdf, className = "" }: { id: string; rec: FileRec; embed?: boolean; onOpenPdf?: (id: string) => void; className?: string }) {
   const kind = fileKind(rec.mime, rec.name);
   const show = embed && kind !== "other";
-  const url = useFileUrl(id, show && kind !== "pdf" ? rec : undefined);
+  const { url, failed } = useFile(id, show && kind !== "pdf" ? rec : undefined);
   const download = async () => {
     const u = await fileUrl(id, rec);
     const a = document.createElement("a");
@@ -38,6 +44,8 @@ export function FileView({ id, rec, embed = true, onOpenPdf, className = "" }: {
     a.download = rec.name;
     a.click();
   };
+  // Gone from the server, or unreadable: say so rather than loading for ever.
+  if (failed) return <p className="m-0 grid h-24 place-items-center font-mono text-[12px] text-muted">Couldn't open {rec.name}. It may have been deleted.</p>;
   if (show && kind === "image") return url ? <img src={url} alt={rec.name} className={`max-h-[560px] max-w-full ${className}`} /> : <Loading name={rec.name} />;
   if (show && kind === "video") return url ? <video src={url} controls preload="metadata" className={`max-h-[560px] w-full bg-black ${className}`} /> : <Loading name={rec.name} />;
   if (show && kind === "audio") return url ? <audio src={url} controls preload="metadata" className={`w-full ${className}`} /> : <Loading name={rec.name} />;
