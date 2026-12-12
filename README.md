@@ -74,7 +74,7 @@ Notes has no accounts of its own. Sign-in, the encrypted key bundle, email verif
 recovery, sessions, the plan and billing all belong to the shared prefill account
 ([prefill-accounts](https://github.com/sahil0x01/prefill-accounts)), one account and one plan
 for every prefill app (Notes, Journal, Tasks). Its README documents the whole API. On the same
-host, the shared Caddy sends `/api/auth/*`, `/api/account/*` and `/api/billing/*` to it, and the
+host, the shared Caddy sends `/api/auth/*`, `/api/account`, `/api/account/*`, `/api/billing` and `/api/billing/*` to it, and the
 session cookie (`prefill_session`, set for `prefill.here`) works on every prefill app.
 
 Zero-knowledge still holds: the browser turns the password into keys with Argon2id and splits
@@ -268,7 +268,7 @@ before the first deploy. Notes brings no Caddy or Postgres of its own:
 - Notes, files and the waitlist are stored in schema `prefill_notes` of the shared Postgres.
 - Sign-in, plans and billing are the shared account service, `accounts-api`
   ([prefill-accounts](https://github.com/sahil0x01/prefill-accounts)), on the same network.
-  The shared Caddy sends `/api/auth/*`, `/api/account/*` and `/api/billing/*` to it.
+  The shared Caddy sends `/api/auth/*`, `/api/account`, `/api/account/*`, `/api/billing` and `/api/billing/*` to it.
 
 On the server, `/opt/prefill-notes/.env` (mode 600) holds
 `DATABASE_URL=postgres://prefill_notes:<password>@postgres:5432/prefill` and `INTERNAL_TOKEN`

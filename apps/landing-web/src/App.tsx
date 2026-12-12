@@ -77,10 +77,9 @@ function Frame({ children, bar = true }: { children: ReactNode; bar?: boolean })
 
 /** The app is on the same host as this page (/login, /signup, ...); in development it is a separate server. */
 const APP_URL = (import.meta.env.VITE_APP_URL as string | undefined) ?? (import.meta.env.DEV ? "http://localhost:5181" : "");
-/** Sign-in, sign-up and billing live in the shared prefill account, not in Notes. */
-const ACCOUNT_URL = (import.meta.env.VITE_ACCOUNT_URL as string | undefined) ?? (import.meta.env.DEV ? APP_URL : "https://account.prefill.here");
-const SIGNUP_URL = `${ACCOUNT_URL}/signup?app=notes`;
-const LOGIN_URL = `${ACCOUNT_URL}/login?app=notes`;
+/** The app's own sign-in pages use the shared prefill account, so one account opens every app. */
+const SIGNUP_URL = `${APP_URL}/signup`;
+const LOGIN_URL = `${APP_URL}/login`;
 const HOME_URL = "https://prefill.here";
 
 /** The main action: a solid pixel button. */
@@ -429,17 +428,17 @@ function PartOfPrefill() {
 type Tier = {
   name: string;
   storage: string;
-  /** Whole dollars. Yearly is ten months' worth: two months free. */
-  monthly: number;
-  yearly: number;
+  /** Whole dollars, or null while the price isn't set. */
+  monthly: number | null;
+  yearly: number | null;
   note: string;
 };
 
-// Keep in step with the `plans` table in apps/notes-api/migrations.
+// Keep in step with the `plans` table in prefill-accounts (apps/accounts-api/migrations), which
+// bills every prefill app. The paid plan's price isn't set yet.
 const TIERS: Tier[] = [
   { name: "Free", storage: "100 MB", monthly: 0, yearly: 0, note: "Plenty for text. Every feature included." },
-  { name: "Plus", storage: "10 GB", monthly: 3, yearly: 30, note: "For images, PDFs and canvases." },
-  { name: "Pro", storage: "100 GB", monthly: 8, yearly: 80, note: "For a whole archive of attachments." },
+  { name: "prefill", storage: "100 GB", monthly: null, yearly: null, note: "For images, PDFs, canvases and a whole archive of attachments." },
 ];
 
 function Price({ tier, yearly }: { tier: Tier; yearly: boolean }) {
@@ -448,6 +447,14 @@ function Price({ tier, yearly }: { tier: Tier; yearly: boolean }) {
       <p className="mt-5 flex items-baseline gap-1.5">
         <span className="text-[36px] leading-none font-semibold tracking-tight">$0</span>
         <span className="text-[14px] text-muted">forever</span>
+      </p>
+    );
+  }
+  if (tier.monthly === null || tier.yearly === null) {
+    return (
+      <p className="mt-5">
+        <span className="block text-[20px] leading-[36px] font-semibold tracking-tight">Price coming soon</span>
+        <span className="mt-1.5 block min-h-5 text-[13px] text-muted">monthly or yearly</span>
       </p>
     );
   }
@@ -496,7 +503,7 @@ function Pricing() {
           </div>
         </div>
 
-        <div className="mt-10 grid gap-6 md:grid-cols-3">
+        <div className="mt-10 grid gap-6 md:grid-cols-2">
           {TIERS.map((tier) => (
             <div key={tier.name} className="reveal notch flex bg-ink p-[1px]">
               <div className="notch flex flex-1 flex-col bg-paper p-7">
@@ -556,7 +563,7 @@ const FAQ: [string, string][] = [
   ["Do I need a separate account for each app?", "No. One prefill account works in Notes, Journal and every app that comes next."],
   ["If I already use Journal, can I use it for Notes?", "Yes. Sign in with the same prefill account. Your notebooks start empty and are encrypted with your key."],
   ["What if I forget my password?", "Use the recovery key you get at signup. Lose both and the notes can't be decrypted."],
-  ["What does it cost?", "Hosted prefill is free for up to 100 MB, with every feature included. Plus is $3 a month for 10 GB and Pro is $8 a month for 100 GB, or two months free if you pay yearly. One plan covers every prefill app, and you manage it in your prefill account. Self-hosting is free with no limit."],
+  ["What does it cost?", "Hosted prefill is free for up to 100 MB, with every feature included. The paid prefill plan gives 100 GB, monthly or yearly; its price isn't set yet. One plan covers every prefill app, and you manage it from the account page in any of them. Self-hosting is free with no limit."],
   ["Can I share a notebook?", "Not in the first version."],
   ["Is it open?", "Yes. Make a free account and start writing; there is no waitlist."],
 ];
