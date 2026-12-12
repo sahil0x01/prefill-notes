@@ -22,7 +22,8 @@ export type Page = {
 };
 
 /** The pixels of an image on a drawing: its own record so a drawing itself stays small. */
-export type Picture = { type: "image"; data: string; created: number };
+/** A drawing's picture: its pixels as a data URL in `data`, or (`ext`) in object storage with `data` empty. */
+export type Picture = { type: "image"; data: string; ext?: boolean; mime?: string; created: number };
 
 /** Any file the person added: a PDF, a video, a picture for a text page. Its bytes are base64 here. */
 /** `data` is the base64 bytes, or empty when `ext` says they are encrypted in object storage under this record's id. */

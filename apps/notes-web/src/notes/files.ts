@@ -6,9 +6,8 @@ import type { FileRec } from "./types";
 
 /** Without object storage a file is one encrypted record, so there is a ceiling. */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
-/** With it, files are encrypted in the browser and kept in the bucket. Smaller ones still ride in a record. */
+/** With it, every file is encrypted in the browser and kept in the bucket, whatever its size. */
 export const MAX_EXTERNAL_BYTES = 100 * 1024 * 1024;
-export const INLINE_BYTES = 1024 * 1024;
 
 export type FileKind = "image" | "video" | "audio" | "pdf" | "other";
 
@@ -76,8 +75,15 @@ export async function fileUrl(id: string, rec: FileRec): Promise<string> {
 }
 
 let info: Promise<{ enabled: boolean; max_bytes: number }> | null = null;
-/** Whether this server keeps files in object storage. Asked once. */
-export const storageInfo = () => (info ??= api.blobsInfo().catch(() => ({ enabled: false, max_bytes: 0 })));
+/**
+ * Whether this server keeps files in object storage. Asked once. A failed question is asked again
+ * next time and never read as "no", which would put a file in the database.
+ */
+export const storageInfo = () =>
+  (info ??= api.blobsInfo().catch((e) => {
+    info = null;
+    throw e;
+  }));
 
 /** The most one file may be, given where this server keeps files. */
 export async function maxFileBytes(): Promise<number> {

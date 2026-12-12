@@ -163,8 +163,7 @@ theme-coloured preview that opens the drawing on click.
 
 **Files and PDFs.** Drop or paste any file into a text page (a `::file[id]` block: pictures, video
 and audio play in place; other files get a download card) or onto a drawing (a file card; double-click
-opens it). Each file is one more encrypted record, up to 25 MB, kept in Postgres like everything
-else; files nothing refers to are cleaned up after a day. A PDF opens in the built-in reader
+opens it). Each file is one more encrypted record, kept in object storage (see below; without it, in Postgres up to 25 MB); files nothing refers to are cleaned up after a day. A PDF opens in the built-in reader
 (`screens/PdfReader.tsx`, pdf.js, loaded on demand): drop one on the sidebar, a folder, an empty
 pane, or use the import menu. Select text to highlight it in five colours, draw with the pen, pin
 notes, erase, zoom, jump to a page, and list marks in the side panel. Marks are page fractions
@@ -198,9 +197,9 @@ block there and an entry in `src/theme.ts`. The choice is kept in `localStorage`
 text colour: `<Loading/>` for whole screens, `<Dither/>` for small marks, and `busy` on
 `<Button>`. Reach for those rather than writing a new spinner.
 
-**Large files in object storage (Cloudflare R2).** Set `R2_ACCOUNT_ID` (or `R2_ENDPOINT` for any
-S3-compatible server), `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` and files over
-1 MB (up to 100 MB) are encrypted in the browser, in 4 MiB pieces, and uploaded straight to the
+**Files in object storage (Cloudflare R2).** Set `R2_ACCOUNT_ID` (or `R2_ENDPOINT` for any
+S3-compatible server), `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` and every file and picture,
+whatever its size (up to 100 MB), is encrypted in the browser, in 4 MiB pieces, and uploaded straight to the
 bucket with a short-lived signed URL; Postgres keeps only a small record with the name and type.
 The server hands out URLs and keeps a ledger (`blobs`) so the bytes count against the plan from
 the moment room is reserved; it deletes the object when the file is deleted, when an upload is

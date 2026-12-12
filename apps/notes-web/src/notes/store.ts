@@ -3,8 +3,8 @@ import { useCallback, useEffect, useReducer, useRef } from "react";
 import { api, ApiError, errorMessage } from "../api";
 import { vault } from "../crypto/client";
 import { report } from "../report";
-import { INLINE_BYTES, MAX_FILE_BYTES, maxFileBytes, parsePdf, readFile, serializePdf, storageInfo, uploadFile } from "./files";
-import { isContent, isFile, isNotebook, isPage, isPicture, type Content, type Entry, type Notebook, type Page } from "./types";
+import { fileBytes, MAX_FILE_BYTES, maxFileBytes, parsePdf, readFile, serializePdf, storageInfo, uploadFile } from "./files";
+import { isContent, isFile, isNotebook, isPage, isPicture, type Content, type Entry, type Notebook, type Page, type Picture } from "./types";
 
 export type Status = "loading" | "ready" | "error";
 /** `error` carries a message; `offline` means the write is waiting to retry. */
@@ -47,6 +47,10 @@ export function useNotes(onUsage: (bytes: number) => void) {
   const dirty = useRef(new Map<string, Content>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const chains = useRef(new Map<string, Promise<void>>());
+  /** Pictures kept in object storage, as data URLs. Held in memory only, so their records stay small. */
+  const pixels = useRef(new Map<string, string>());
+  const fetching = useRef(new Set<string>());
+  const unfetched = useRef(new Set<string>());
   const cursor = useRef(0);
   const usage = useRef(onUsage);
   usage.current = onUsage;
@@ -89,7 +93,10 @@ export function useNotes(onUsage: (bytes: number) => void) {
   // ── load, then keep in step with other devices
   useEffect(() => {
     let stopped = false;
-    const sync = () => pull().catch(() => {});
+    const sync = () => {
+      unfetched.current.clear(); // try the pictures that didn't download again
+      return pull().catch(() => {});
+    };
     pull().then(
       () => {
         if (stopped) return;
@@ -225,7 +232,7 @@ export function useNotes(onUsage: (bytes: number) => void) {
       entries.current.delete(id);
       touch();
       if (!entry) continue;
-      const external = entry.data.type === "file" && entry.data.ext;
+      const external = (entry.data.type === "file" || entry.data.type === "image") && entry.data.ext;
       if (entry.version === 0) {
         if (external) void freeBlob(id);
         continue;
@@ -251,25 +258,75 @@ export function useNotes(onUsage: (bytes: number) => void) {
     }
   }
 
+  /**
+   * Encrypt a file and put it in object storage. False when that was refused or failed, with the
+   * reason shown in the status bar.
+   */
+  async function toBucket(id: string, f: File): Promise<boolean> {
+    try {
+      await uploadFile(id, f);
+    } catch (e) {
+      void api.deleteBlob(id).catch(() => {}); // free the reserved room if the upload half-happened
+      // A refusal (out of room, too big) is the person's to fix; anything else is ours.
+      if (!(e instanceof ApiError && e.status < 500)) void report("upload", e, { size: f.size > 50 << 20 ? ">50MB" : f.size > 10 << 20 ? ">10MB" : "<=10MB" });
+      setState({ save: { kind: "error", message: errorMessage(e) } });
+      return false;
+    }
+    usage.current((await api.me().catch(() => null))?.plan.storage_used_bytes ?? 0);
+    return true;
+  }
+
+  /** Whether files go to object storage. Null, with the reason shown, when the server can't be asked. */
+  async function usesBucket(): Promise<boolean | null> {
+    try {
+      return (await storageInfo()).enabled;
+    } catch (e) {
+      setState({ save: { kind: "error", message: errorMessage(e) } });
+      return null;
+    }
+  }
+
   /** Store an image's pixels as their own record; the drawing refers to it by id. */
-  const createImage = (data: string) => create({ type: "image", data, created: Date.now() });
+  async function createImage(dataUrl: string): Promise<string | null> {
+    const external = await usesBucket();
+    if (external === null) return null;
+    if (!external) return create({ type: "image", data: dataUrl, created: Date.now() });
+    const mime = dataUrl.slice("data:".length, dataUrl.indexOf(";"));
+    const bytes = Uint8Array.from(atob(dataUrl.slice(dataUrl.indexOf(",") + 1)), (c) => c.charCodeAt(0));
+    const id = crypto.randomUUID();
+    if (!(await toBucket(id, new File([bytes], "picture", { type: mime })))) return null;
+    pixels.current.set(id, dataUrl);
+    return create({ type: "image", data: "", ext: true, mime, created: Date.now() }, id);
+  }
+
+  /** Download a stored picture and keep it as a data URL, which drawings and their exports embed. */
+  async function loadPicture(id: string, picture: Picture) {
+    fetching.current.add(id);
+    try {
+      const bytes = await fileBytes(id, { type: "file", name: "picture", mime: picture.mime ?? "image/webp", size: 0, data: "", ext: true, created: picture.created });
+      const url = await new Promise<string>((ok, bad) => {
+        const r = new FileReader();
+        r.onload = () => ok(String(r.result));
+        r.onerror = () => bad(r.error);
+        r.readAsDataURL(new Blob([bytes as BlobPart], { type: picture.mime ?? "image/webp" }));
+      });
+      pixels.current.set(id, url);
+      touch();
+    } catch {
+      unfetched.current.add(id);
+    } finally {
+      fetching.current.delete(id);
+    }
+  }
 
   /** A file's bytes as a record of their own. Null when it is empty or over the size ceiling. */
   async function createFile(f: File): Promise<string | null> {
-    if (f.size === 0 || f.size > (await maxFileBytes())) return null;
-    // Big files go to object storage, encrypted here first; the record only points at them.
-    if (f.size > INLINE_BYTES && (await storageInfo()).enabled) {
+    const external = await usesBucket();
+    if (external === null || f.size === 0 || f.size > (await maxFileBytes())) return null;
+    // Files go to object storage, encrypted here first; the record only points at them.
+    if (external) {
       const id = crypto.randomUUID();
-      try {
-        await uploadFile(id, f);
-      } catch (e) {
-        void api.deleteBlob(id).catch(() => {}); // free the reserved room if the upload half-happened
-        // A refusal (out of room, too big) is the person's to fix; anything else is ours.
-        if (!(e instanceof ApiError && e.status < 500)) void report("upload", e, { size: f.size > 50 << 20 ? ">50MB" : f.size > 10 << 20 ? ">10MB" : "<=10MB" });
-        setState({ save: { kind: "error", message: errorMessage(e) } });
-        return null;
-      }
-      usage.current((await api.me())?.plan.storage_used_bytes ?? 0);
+      if (!(await toBucket(id, f))) return null;
       return create({ type: "file", name: f.name || "file", mime: f.type || "application/octet-stream", size: f.size, data: "", ext: true, created: Date.now() }, id);
     }
     const rec = await readFile(f);
@@ -292,8 +349,14 @@ export function useNotes(onUsage: (bytes: number) => void) {
   const all = [...entries.current.values()];
   const notebooks = all.filter(isNotebook).sort((a, b) => a.data.created - b.data.created);
   const pages = all.filter(isPage);
-  const images = new Map(all.filter(isPicture).map((e) => [e.id, e]));
+  const images = new Map(all.filter(isPicture).map((e) => [e.id, e.data.ext ? { ...e, data: { ...e.data, data: pixels.current.get(e.id) ?? "" } } : e]));
   const files = new Map(all.filter(isFile).map((e) => [e.id, e]));
+
+  useEffect(() => {
+    for (const e of entries.current.values()) {
+      if (isPicture(e) && e.data.ext && !pixels.current.has(e.id) && !fetching.current.has(e.id) && !unfetched.current.has(e.id)) void loadPicture(e.id, e.data);
+    }
+  });
 
   // Pictures that no drawing refers to any more (deleted from a board, or the board was deleted)
   // are removed after a day, so they stop using storage. A day, not sooner: a drawing edited

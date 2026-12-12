@@ -133,7 +133,8 @@ type Props = {
   page: Entry<Page>;
   onChange: (patch: Partial<Pick<Page, "title" | "body">>) => void;
   images: Map<string, Entry<Picture>>;
-  saveImage: (dataUrl: string) => string;
+  /** Store a picture; null when it couldn't be. */
+  saveImage: (dataUrl: string) => Promise<string | null>;
   files: Map<string, Entry<FileRec>>;
   /** Store any file as a record; null when it is empty or too big. */
   saveFile: (f: File) => Promise<string | null>;
@@ -397,24 +398,31 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
   }
 
   async function addImages(list: FileList | File[], at?: Pt) {
-    let next = docRef.current;
-    const ids: string[] = [];
+    const made: El[] = [];
+    let unsaved = 0;
     let n = 0;
     for (const f of Array.from(list)) {
       const img = await readImage(f);
       if (!img) continue;
       const k = Math.min(1, 360 / Math.max(img.w, img.h));
       const c = at ?? centre();
-      const el: El = { t: "image", id: newId(), blob: saveImage(img.url), x: snap(c.x - (img.w * k) / 2 + n * 16), y: snap(c.y - (img.h * k) / 2 + n * 16), w: Math.round(img.w * k), h: Math.round(img.h * k) };
-      next = D.add(next, el);
-      ids.push(el.id);
+      const blob = await saveImage(img.url);
+      if (!blob) {
+        unsaved++;
+        continue;
+      }
+      const el: El = { t: "image", id: newId(), blob, x: snap(c.x - (img.w * k) / 2 + n * 16), y: snap(c.y - (img.h * k) / 2 + n * 16), w: Math.round(img.w * k), h: Math.round(img.h * k) };
+      made.push(el);
       n++;
     }
-    if (ids.length) {
-      commit(next, docRef.current);
-      setSel(ids);
+    if (made.length) {
+      // Added to the drawing as it is now: it may have changed while the pictures uploaded.
+      commit(made.reduce(D.add, docRef.current), docRef.current);
+      setSel(made.map((e) => e.id));
       setTool("select");
-    } else if (list.length) setNotice("Only PNG, JPEG, WebP and GIF images can be added.");
+    }
+    if (unsaved) setNotice(`${unsaved === 1 ? "That picture" : "Those pictures"} couldn't be saved. Check your connection and storage.`);
+    else if (!made.length && list.length) setNotice("Only PNG, JPEG, WebP and GIF images can be added.");
   }
 
   /** Anything dropped or picked: pictures become pictures, other files become cards that open them. */
@@ -423,8 +431,7 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
     const pics = all.filter((f) => /^image\/(png|jpeg|webp|gif)$/.test(f.type));
     const rest = all.filter((f) => !pics.includes(f));
     if (pics.length) await addImages(pics, at);
-    let next = docRef.current;
-    const ids: string[] = [];
+    const made: El[] = [];
     let tooBig = 0;
     for (const f of rest) {
       const blob = await saveFile(f);
@@ -433,17 +440,16 @@ export function Canvas({ page, onChange, images, saveImage, files: stored, saveF
         continue;
       }
       const c = at ?? centre();
-      const n = ids.length;
+      const n = made.length;
       // pictures, video, sound and PDFs open up in place; any card can be turned into a link from its menu
       const kind = fileKind(f.type, f.name);
       const size = kind === "other" ? { w: 240, h: 32 } : kind === "audio" ? { w: 320, h: 80 } : kind === "pdf" ? { w: 360, h: 460 } : { w: 360, h: 260 };
       const el: El = { t: "file", id: newId(), blob, name: f.name, mime: f.type, x: snap(c.x - size.w / 2 + n * 24), y: snap(c.y - size.h / 2 + n * 80), ...size, ...(kind === "other" ? {} : { embed: true }) };
-      next = D.add(next, el);
-      ids.push(el.id);
+      made.push(el);
     }
-    if (ids.length) {
-      commit(next, docRef.current);
-      setSel(ids);
+    if (made.length) {
+      commit(made.reduce(D.add, docRef.current), docRef.current);
+      setSel(made.map((e) => e.id));
       setTool("select");
     }
     if (tooBig) setNotice(`${tooBig === 1 ? "That file" : "Those files"} couldn't be added: empty, too large, or out of storage.`);
