@@ -631,7 +631,7 @@ function Footer() {
             <GitHubIcon size={15} />
             Source on GitHub
           </a>
-          <p>No analytics or cookies on this page.</p>
+          <p>No cookies. Visits are counted with our own analytics.</p>
         </div>
       </Container>
     </footer>
