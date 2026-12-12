@@ -1,0 +1,40 @@
+# prefill Notes
+
+> prefill Notes is an open-source notes app for pages, drawings and PDFs. Everything is encrypted in your browser before it's saved, so the server can't read it.
+
+## Features
+
+- Pages with markdown shortcuts and a / menu
+- Drawings on an endless canvas, embeddable in pages
+- Read and highlight PDFs
+- Folders, tabs, split panes, links, backlinks and search
+
+## Price
+
+Hosted prefill is free up to 100 MB with every feature. The paid plan gives 100 GB for $5 a month or $50 a year, and covers Notes, Journal and Tasks. Self-hosting is free; the code is MIT licensed.
+
+## Questions
+
+### What is prefill Notes?
+
+prefill Notes is an open-source notes app for pages, drawings and PDFs. Everything is encrypted in your browser before it's saved, so the server can't read it.
+
+### Can prefill read my notes?
+
+No. Your password makes the key in your browser, and it is never sent to the server.
+
+### What if I forget my password?
+
+Use the recovery key you get at signup. Lose both and the notes can't be decrypted.
+
+### Can I share a notebook?
+
+Not yet.
+
+## Links
+
+- [prefill Notes](https://notes.prefill.here/)
+- [Source code](https://github.com/sahil0x01/prefill-notes)
+- [Privacy policy](https://notes.prefill.here/privacy)
+- [Terms](https://notes.prefill.here/terms)
+- [All prefill apps](https://prefill.here/)

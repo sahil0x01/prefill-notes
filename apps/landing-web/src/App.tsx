@@ -439,7 +439,7 @@ type Tier = {
 
 // Keep in step with the `plans` table in prefill-accounts (apps/accounts-api/migrations), which
 // bills every prefill app. Polar's two products charge these amounts.
-const TIERS: Tier[] = [
+export const TIERS: Tier[] = [
   { name: "Free", storage: "100 MB", monthly: 0, yearly: 0, note: "Plenty for text. Every feature included." },
   { name: "prefill", storage: "100 GB", monthly: 5, yearly: 50, note: "For images, PDFs, canvases and a whole archive of attachments." },
 ];
@@ -563,7 +563,8 @@ function Hosting() {
 
 /* ── faq ─────────────────────────────────────────────────────────── */
 
-const FAQ: [string, string][] = [
+export const FAQ: [string, string][] = [
+  ["What is prefill Notes?", "prefill Notes is an open-source notes app for pages, drawings and PDFs. Everything is encrypted in your browser before it's saved, so the server can't read it."],
   ["Can you read my notes?", "No. Your prefill password makes the key in your browser, and it is never sent to us. That holds for every prefill app."],
   ["Do I need a separate account for each app?", "No. One prefill account works in Notes, Journal and every app that comes next."],
   ["If I already use Journal, can I use it for Notes?", "Yes. Sign in with the same prefill account. Your notebooks start empty and are encrypted with your key."],
